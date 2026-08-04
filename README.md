@@ -136,7 +136,7 @@ The following table records configurations tested with this firmware.
 | Voodoo3 M3800 variants | Confirmed | Confirmed | Confirmed |
 | Voodoo4 M4800 variants | Confirmed | Confirmed | Confirmed |
 | Laptop VGA output | Confirmed | Confirmed | Confirmed |
-| Laptop eSATA port | -[^4] | -[^4] | -[^4] |
+| Laptop eSATA port | Confirmed | Confirmed | Confirmed |
 | Docking-station VGA output | Confirmed | Confirmed | Confirmed |
 | Docking-station USB 2.0 | Confirmed | Confirmed | Confirmed |
 | Docking-station USB 3.0 | X | Confirmed | Confirmed |
@@ -148,13 +148,12 @@ The following table records configurations tested with this firmware.
 | Docking-station COM port | Confirmed | Confirmed | Confirmed |
 | Docking-station parallel port | Confirmed | Confirmed | Confirmed |
 | Docking-station headphone jack | Confirmed[^5] | Confirmed | Confirmed |
-| Docking-station eSATA | -[^4] | -[^4] | -[^4] |
+| Docking-station eSATA | Confirmed | Confirmed | Confirmed |
 | DisplayPort and HDMI output | X | X | X |
 | Internal panel | Confirmed | Confirmed | Confirmed[^3] |
 | 1920x1080 internal panel | Confirmed[^2] | Confirmed[^2] | Confirmed[^3] |
 | S3 suspend/standby | X | X | X |
 
-`-` means that support has not been confirmed for that operating system.
 `X` means that the hardware is unavailable in this configuration or is not
 supported by that operating system.
 
@@ -174,7 +173,6 @@ supported by that operating system.
       incorrectly and can drive the VCO outside its valid range at any
       resolution. Linux testing uses a patched driver that corrects the PLL
       programming.
-[^4]: eSATA likely works, but no eSATA device was available for testing.
 [^5]: Under Windows 98, the laptop and docking-station headphone jacks
       currently require the [sdz-mods/WDMHDA](https://github.com/sdz-mods/WDMHDA)
       driver fork.

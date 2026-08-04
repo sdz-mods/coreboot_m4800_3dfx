@@ -28,8 +28,9 @@ chip northbridge/intel/haswell
 			register "sata_port0_gen3_tx" = "0x16"
 			register "sata_port1_gen3_tx" = "0x16"
 			register "sata_mode" = "0x1" #0 AHCI, 1 IDE native, 2 IDE legacy
-			# [0] HDD1, [1] ODD, [2] Dock, [3] ESATA, [4] mSATA
-			register "sata_port_map" = "0x13" #IDE CB 3 ports 0, 1, 4 = HDD1, ODD, mSATA
+			# [0] HDD1, [1] ODD, [2] Dock eSATA, [3] laptop eSATA, [4] mSATA
+			# (port 5 is not routed on this board)
+			register "sata_port_map" = "0x1f"
 			register "sata_devslp_disable" = "1"
 			device pci 14.0 on end # xHCI Controller
 			device pci 16.0 off end # Management Engine Interface 1
