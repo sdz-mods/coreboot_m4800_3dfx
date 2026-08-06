@@ -58,11 +58,99 @@ index 7c0954b5..9d55397b 100644
  }
  
  
+diff --git a/src/hw/ahci.c b/src/hw/ahci.c
+index 3fa845aa..80d3f821 100644
+--- a/src/hw/ahci.c
++++ b/src/hw/ahci.c
+@@ -181,10 +181,21 @@ static int ahci_command(struct ahci_port_s *port_gf, int iswrite, int isatapi,
+         ahci_port_writel(ctrl, pnr, PORT_CMD, val & ~PORT_CMD_START);
+ 
+         // waits for PxCMD.CR to clear to 0
++        //
++        // Bounded: this recovery runs on the call32/SMM borrowed context when
++        // an OS drives INT13 from V86 (Windows 98 compatibility mode), where
++        // interrupts are off and there is nothing to break an endless loop -
++        // a port that never clears CR would hang the machine outright rather
++        // than fail the request. Give up and let the caller see the error.
++        u32 crend = timer_calc(AHCI_REQUEST_TIMEOUT);
+         while (1) {
+             val = ahci_port_readl(ctrl, pnr, PORT_CMD);
+             if ((val & PORT_CMD_LIST_ON) == 0)
+                 break;
++            if (timer_check(crend)) {
++                warn_timeout();
++                break;
++            }
+             yield();
+         }
+ 
 diff --git a/src/stacks.c b/src/stacks.c
-index 4c8e5df6..df444005 100644
+index 4c8e5df6..3764b9a9 100644
 --- a/src/stacks.c
 +++ b/src/stacks.c
-@@ -239,7 +239,14 @@ u32 VISIBLE16
+@@ -160,24 +160,27 @@ call32_smm(void *func, u32 eax)
+         "  addl %%eax, %%esp\n"
+ 
+         // Transition to 32bit mode, call func, return to 16bit
+-        "  movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
++        // Reaching the instruction after the OUT means SMM did not redirect
++        // us; re-issue the request rather than falling into a hlt, which is
++        // privileged and faults when an OS drives this path from V86 mode.
++        "3:movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
+         "  movl $" __stringify(CALL32SMM_ENTERID) ", %%ecx\n"
+         "  movl $(" __stringify(BUILD_BIOS_ADDR) " + 1f), %%ebx\n"
+         "  outb %%al, $" __stringify(PORT_SMI_CMD) "\n"
+         "  rep; nop\n"
+-        "  hlt\n"
++        "  jmp 3b\n"
+ 
+         ASM16_SWITCH32
+         "1:movl %1, %%eax\n"
+         "  calll *%2\n"
+         "  movl %%eax, %1\n"
+ 
+-        "  movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
++        "4:movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
+         "  movl $" __stringify(CALL32SMM_RETURNID) ", %%ecx\n"
+         "  movl $2f, %%ebx\n"
+         "  outb %%al, $" __stringify(PORT_SMI_CMD) "\n"
+         "  rep; nop\n"
+-        "  hlt\n"
++        "  jmp 4b\n"
+ 
+         // Restore esp
+         ASM16_BACK16
+@@ -205,12 +208,12 @@ call16_smm(u32 eax, u32 edx, void *func)
+         "  subl %0, %%esp\n"
+ 
+         // Transition to 16bit mode, call func, return to 32bit
+-        "  movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
++        "3:movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
+         "  movl $" __stringify(CALL32SMM_RETURNID) ", %%ecx\n"
+         "  movl $(1f - " __stringify(BUILD_BIOS_ADDR) "), %%ebx\n"
+         "  outb %%al, $" __stringify(PORT_SMI_CMD) "\n"
+         "  rep; nop\n"
+-        "  hlt\n"
++        "  jmp 3b\n"
+ 
+         ASM32_SWITCH16
+         "1:movl %1, %%eax\n"
+@@ -218,12 +221,12 @@ call16_smm(u32 eax, u32 edx, void *func)
+         "  calll _cfunc16_call16_helper\n"
+         "  movl %%eax, %1\n"
+ 
+-        "  movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
++        "4:movl $" __stringify(CALL32SMM_CMDID) ", %%eax\n"
+         "  movl $" __stringify(CALL32SMM_ENTERID) ", %%ecx\n"
+         "  movl $2f, %%ebx\n"
+         "  outb %%al, $" __stringify(PORT_SMI_CMD) "\n"
+         "  rep; nop\n"
+-        "  hlt\n"
++        "  jmp 4b\n"
+ 
+         // Set esp to flat stack location
+         ASM32_BACK32
+@@ -239,7 +242,14 @@ u32 VISIBLE16
  __call32(void *func, u32 eax, u32 errret)
  {
      ASSERT16();
@@ -78,7 +166,7 @@ index 4c8e5df6..df444005 100644
          return call32_smm(func, eax);
      // Jump direclty to 32bit mode - this clobbers the 16bit segment
      // selector registers.
-@@ -611,6 +618,17 @@ check_irqs(void)
+@@ -611,6 +621,17 @@ check_irqs(void)
          cpu_relax();
          return;
      }
