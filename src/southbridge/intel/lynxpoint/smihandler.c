@@ -276,7 +276,53 @@ static void southbridge_smi_store(void)
 static em64t101_smm_state_save_area_t c32_backup1, c32_backup2;
 static int c32_have_backup1;
 static int c32_backup_a20;
-static int c32_swsmi_saved;	/* SWSMI_TMR_EN masked across a call32 window */
+static u32 c32_smi_en_saved;	/* SMI sources masked across a call32 window */
+
+/*
+ * Every SMI source other than APMC, which is the one the 32-bit window needs to
+ * get back out again (the RETURN request is a write to APM_CNT). Taking any
+ * other SMI while the CPU runs on the borrowed 32-bit context wedges the
+ * transfer - the SW-SMI timer was found to do exactly that, and the dock EC
+ * poll it runs is not the only handler here that assumes an OS context. Mask
+ * the sources for the duration instead of trying to make each one safe.
+ * GBL_SMI_EN, APMC_EN, EOS and BIOS_RLS are deliberately left alone.
+ */
+#define C32_SMI_SRC_MASK	(INTEL_USB2_EN | LEGACY_USB2_EN | PERIODIC_EN | \
+				 TCO_EN | MCSMI_EN | SWSMI_TMR_EN | SLP_SMI_EN | \
+				 LEGACY_USB_EN | BIOS_EN)
+
+/*
+ * Load a captured execution context into a live save state.
+ *
+ * The captured buffer is a whole 0x400-byte save-state region, which is what
+ * carries the hidden segment state RSM needs - but it also carries fields that
+ * describe the CPU and the SMI currently being serviced rather than the
+ * execution context being restored. Copying those wholesale is wrong: SMBASE is
+ * per-CPU and controls where that core's *next* SMI lands, and the I/O and halt
+ * restart fields tell RSM to re-execute the interrupted instruction. Keep the
+ * destination's own values for all of them.
+ */
+static void c32_load_state(em64t101_smm_state_save_area_t *d,
+			   const em64t101_smm_state_save_area_t *src)
+{
+	const u32 smbase = d->smbase;
+	const u32 smm_revision = d->smm_revision;
+	const u16 io_restart = d->io_restart;
+	const u16 autohalt_restart = d->autohalt_restart;
+	const u32 shutdown_auto_restart = d->shutdown_auto_restart;
+	const u64 io_mem_addr = d->io_mem_addr;
+	const u32 io_misc_info = d->io_misc_info;
+
+	memcpy(d, src, sizeof(*d));
+
+	d->smbase = smbase;
+	d->smm_revision = smm_revision;
+	d->io_restart = io_restart;
+	d->autohalt_restart = autohalt_restart;
+	d->shutdown_auto_restart = shutdown_auto_restart;
+	d->io_mem_addr = io_mem_addr;
+	d->io_misc_info = io_misc_info;
+}
 
 /*
  * Non-zero while a call32 transaction is in flight (between ENTER and RETURN),
@@ -304,12 +350,69 @@ static void c32_carry_gp(em64t101_smm_state_save_area_t *d, const u64 *gp)
 	d->rsp = gp[4]; d->rbp = gp[5]; d->rsi = gp[6]; d->rdi = gp[7];
 }
 
+/*
+ * Fallback caller lookup.
+ *
+ * smi_apmc_find_state_save() identifies the CPU that raised the SMI from the
+ * save state's synchronous-I/O record. That record is only valid when the SMI
+ * was recognized during the OUT itself; if it is recognized at a later
+ * instruction boundary the field is stale and the strict match finds nothing.
+ * Measured on this board: after hundreds of good transactions one request
+ * arrives with no node matching at all, and returning without redirecting
+ * leaves the caller on SeaBIOS's unreachable hlt - fatal in V86 (Windows 98
+ * driving INT13 through the compatibility path faults with a #GP there).
+ *
+ * A call32 caller is still identifiable without that record: it parks the
+ * command in AL and one of the three protocol magics in ECX, which nothing
+ * else on this platform does. Match on that signature so a request is honoured
+ * even when the I/O info is missing.
+ */
+static em64t101_smm_state_save_area_t *c32_find_by_signature(void)
+{
+	em64t101_smm_state_save_area_t *state;
+	int node;
+
+	for (node = 0; node < CONFIG_MAX_CPUS; node++) {
+		state = smm_get_save_state(node);
+		if (!state)
+			continue;
+		if ((state->rax & 0xff) != APM_CNT_CALL32SMM)
+			continue;
+
+		/*
+		 * Without the I/O record there is no proof this state is a live
+		 * request rather than the residue of one already serviced, so
+		 * only accept a request that agrees with where the transaction
+		 * currently is: an ENTER cannot be pending inside the 32-bit
+		 * window, and a RETURN cannot be pending outside it.
+		 */
+		switch ((u32)state->rcx) {
+		case CALL32SMM_CAPTUREID:
+			return state;
+		case CALL32SMM_ENTERID:
+			if (!call32_smm_in_flight)
+				return state;
+			break;
+		case CALL32SMM_RETURNID:
+			if (call32_smm_in_flight)
+				return state;
+			break;
+		}
+	}
+
+	return NULL;
+}
+
 static void southbridge_smi_call32(void)
 {
-	em64t101_smm_state_save_area_t *s =
-		smi_apmc_find_state_save(APM_CNT_CALL32SMM);
-	if (!s)
-		return;
+	em64t101_smm_state_save_area_t *s;
+
+	s = smi_apmc_find_state_save(APM_CNT_CALL32SMM);
+	if (!s) {
+		s = c32_find_by_signature();
+		if (!s)
+			return;
+	}
 
 	const u64 gp[8] = { s->rax, s->rcx, s->rdx, s->rbx,
 			    s->rsp, s->rbp, s->rsi, s->rdi };
@@ -324,9 +427,11 @@ static void southbridge_smi_call32(void)
 		if (!c32_have_backup1)
 			break;
 		memcpy(&c32_backup2, s, sizeof(c32_backup2));	/* save caller */
-		memcpy(s, &c32_backup1, sizeof(*s));		/* load 32-bit flat */
+		c32_load_state(s, &c32_backup1);		/* load 32-bit flat */
 		c32_carry_gp(s, gp);				/* caller GP regs */
-		s->rip = gp[3];					/* EBX = target */
+		/* EBX = target. SeaBIOS loads it with a 32-bit operand, so mask
+		   to 32 bits rather than trusting the whole of RBX. */
+		s->rip = gp[3] & 0xffffffff;
 		/*
 		 * Run the 32-bit function with interrupts disabled, matching
 		 * SeaBIOS's own real-mode switch (transition32 does 'cli').
@@ -340,21 +445,19 @@ static void southbridge_smi_call32(void)
 		c32_backup_a20 = smm_set_a20(1);
 		call32_smm_in_flight = 1;
 		/*
-		 * Silence the periodic SW-SMI timer for the 32-bit window. Even
-		 * with its handler's work skipped, merely taking that SMI on the
-		 * borrowed call32 context wedges the transfer - so mask the source
-		 * outright. RETURN restores it. (APMC is dispatched before
-		 * SWSMI_TMR, so if both are pending in one SMI this disable wins.)
+		 * Silence every SMI source except APMC for the 32-bit window;
+		 * RETURN restores them. (APMC is dispatched first, so if another
+		 * source is pending in the same SMI this disable still wins.)
 		 */
 		{
 			u16 pmbase = get_pmbase();
 			u32 smi_en = inl(pmbase + SMI_EN);
-			c32_swsmi_saved = smi_en & SWSMI_TMR_EN;
-			outl(smi_en & ~SWSMI_TMR_EN, pmbase + SMI_EN);
+			c32_smi_en_saved = smi_en & C32_SMI_SRC_MASK;
+			outl(smi_en & ~C32_SMI_SRC_MASK, pmbase + SMI_EN);
 		}
 		break;
 	case CALL32SMM_RETURNID:
-		memcpy(s, &c32_backup2, sizeof(*s));		/* restore caller */
+		c32_load_state(s, &c32_backup2);		/* restore caller */
 		c32_carry_gp(s, gp);
 		/*
 		 * A RETURN always resumes a 16-bit context (real/V86/big-real),
@@ -371,14 +474,25 @@ static void southbridge_smi_call32(void)
 		if (!c32_backup_a20)
 			smm_set_a20(0);
 		call32_smm_in_flight = 0;
-		/* Re-arm the SW-SMI timer masked at ENTER (0->1 edge arms it). */
-		if (c32_swsmi_saved) {
+		/* Restore the sources masked at ENTER. The SW-SMI timer among
+		   them is a one-shot re-armed by this 0->1 edge. */
+		if (c32_smi_en_saved) {
 			u16 pmbase = get_pmbase();
-			outl(inl(pmbase + SMI_EN) | SWSMI_TMR_EN, pmbase + SMI_EN);
-			c32_swsmi_saved = 0;
+			u32 smi_en = inl(pmbase + SMI_EN) & ~C32_SMI_SRC_MASK;
+			outl(smi_en | c32_smi_en_saved, pmbase + SMI_EN);
+			c32_smi_en_saved = 0;
 		}
 		break;
 	}
+
+	/*
+	 * Drop the synchronous-I/O record now the request has been serviced.
+	 * It is only valid for the instruction that raised this SMI, but the
+	 * CPU leaves it in place, so a later SMI from an unrelated source would
+	 * still present a save state that looks like a pending call32 request -
+	 * and acting on that would redirect a CPU that never asked to be.
+	 */
+	s->io_misc_info &= ~(u32)1;
 }
 
 static void southbridge_smi_apmc(void)
