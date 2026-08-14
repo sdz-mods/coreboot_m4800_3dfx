@@ -19,6 +19,54 @@ static int is_clock_cap_ratio(u8 ratio)
 	       || ratio == 24;
 }
 
+/*
+ * Attempt counter for the frequency cap, in CMOS.
+ *
+ * Applying a cap needs a reset for the new flex ratio to take effect, and the
+ * decision to reset is taken by comparing the requested ratio against what the
+ * MSR currently reads. If a write never takes, that comparison never agrees and
+ * the machine resets on every boot forever - with the setting that would stop
+ * it sitting behind a setup screen that can no longer be reached. Recovering
+ * means clearing CMOS.
+ *
+ * So count the attempts and give up after a couple, booting uncapped rather
+ * than looping. The byte deliberately sits outside the option table's
+ * checksummed range so writing it cannot disturb the setup options, and it is
+ * not part of the option table at all - it is firmware scratch space.
+ */
+#define CAP_TRIES_CMOS		0x60
+#define CAP_TRIES_MAX		2
+
+static u8 cap_tries_read(void)
+{
+	u8 v;
+
+	outb(CAP_TRIES_CMOS, 0x70);
+	v = inb(0x71);
+	/* Uninitialised CMOS is arbitrary; only trust a plausible count. */
+	return v > CAP_TRIES_MAX ? 0 : v;
+}
+
+static void cap_tries_write(u8 v)
+{
+	outb(CAP_TRIES_CMOS, 0x70);
+	outb(v, 0x71);
+}
+
+/* Is this ratio one the part will actually accept? */
+static int clock_cap_ratio_supported(u8 ratio)
+{
+	msr_t msr = rdmsr(MSR_PLATFORM_INFO);
+	const u8 max_nonturbo = (msr.lo >> 8) & 0xff;
+	const u8 min_ratio = (msr.hi >> 8) & 0xff;
+
+	if (!max_nonturbo)		/* nothing sensible to check against */
+		return 1;
+	if (min_ratio && ratio < min_ratio)
+		return 0;
+	return ratio <= max_nonturbo;
+}
+
 static void program_flex_ratio_and_reset(msr_t flex_ratio, u8 ratio)
 {
 	u32 soft_reset;
@@ -63,12 +111,32 @@ static void set_flex_ratio_to_clock_cap(u8 cap_ratio)
 	const int cur_en = !!(flex_ratio.lo & FLEX_RATIO_EN);
 
 	if (cap_ratio) {
-		if (cur_en && cur_ratio == cap_ratio)
+		if (cur_en && cur_ratio == cap_ratio) {
+			/* Applied. Forget any attempts it took to get here. */
+			if (cap_tries_read())
+				cap_tries_write(0);
 			return;
+		}
+
+		/* Refuse a ratio the part cannot run rather than reset into it. */
+		if (!clock_cap_ratio_supported(cap_ratio))
+			return;
+
+		/*
+		 * The ratio did not stick. Try a bounded number of times and
+		 * then boot uncapped: an unbootable machine is far worse than
+		 * a setting that quietly fails to apply.
+		 */
+		if (cap_tries_read() >= CAP_TRIES_MAX)
+			return;
+		cap_tries_write(cap_tries_read() + 1);
+
 		flex_ratio.lo &= ~0xff00;
 		flex_ratio.lo |= (cap_ratio << 8) | FLEX_RATIO_EN | FLEX_RATIO_LOCK;
 		program_flex_ratio_and_reset(flex_ratio, cap_ratio);
 	} else {
+		if (cap_tries_read())
+			cap_tries_write(0);
 		/* Cap turned off: only undo a flex ratio this option set. */
 		if (!cur_en || !is_clock_cap_ratio(cur_ratio))
 			return;
