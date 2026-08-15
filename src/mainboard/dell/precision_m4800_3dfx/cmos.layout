@@ -1,5 +1,74 @@
 ## SPDX-License-Identifier: GPL-2.0-only
 
+# =================================================================
+# CMOS map for this board - READ THIS BEFORE ADDING ANYTHING
+#
+# The entry list below only describes coreboot options. It is not the
+# whole picture: SeaBIOS keeps a couple of setup bits that never appear
+# as entries, and some firmware scratch lives outside the option table
+# entirely. Those are invisible here unless written down, and reusing
+# one is silent - it corrupts an unrelated setting rather than failing
+# to build.
+#
+# byte (hex)  bits  owner                     what
+# ----------  ----  ------------------------  --------------------------
+# 00-0d              RTC hardware              clock/alarm registers
+# 30 (48)     0      coreboot                  boot_option   } RTC boot
+#             1      coreboot                  dock_smm      } byte: the
+#             4-7    coreboot                  reboot_counter} boot logic
+#                                                              leaves 1-3
+# 31-32 (49-50)      MUST STAY FREE            byte 50 is the legacy
+#                                              century byte, written by
+#                                              legacy OSes on RTC sync
+# 33 (51)     0      coreboot                  nmi                  FULL
+#             1-2    coreboot                  power_on_after_fail
+#             3      *SeaBIOS*                 USB Disk Mapping
+#             4      coreboot                  bluetooth
+#             5      coreboot                  wwan
+#             6      coreboot                  dock_superio
+#             7      coreboot                  wlan
+# 34 (52)     0-1    coreboot                  sata_mode            FULL
+#             2      coreboot                  hda_disable
+#             3      coreboot                  turbo_disable
+#             4      coreboot                  vga_mux
+#             5-6    coreboot                  boot_order
+#             7      coreboot                  sata2
+# 35 (53)     0      coreboot                  me_state             FULL
+#             1-2    coreboot                  me_state_prev
+#             3-4    coreboot                  boot_delay
+#             5-7    coreboot                  com_port
+# 36 (54)     0-3    coreboot                  debug_level          FULL
+#             4-5    coreboot                  lpt_port
+#             6-7    coreboot                  lpt_mode
+# 37 (55)     0-7    coreboot                  volume               FULL
+# 38-47 (56-71)      reserved (dead vbnv)      prefer byte 72+ instead
+# 48 (72)     0-2    coreboot                  cpu_clock_cap        FULL
+#             3      coreboot                  hyperthreading
+#             4-5    coreboot                  cpu_cores
+#             6      coreboot                  cpu_cache
+#             7      *SeaBIOS*                 SD Card Mapping
+# 49-4f (73-79)      FREE, inside checksum     put new options here
+# --- end of the checksummed range (bytes 51-79) ---
+# 50-5f (80-95)      scratch, uncommitted      used by temporary debug
+#                                              counters in the past, so
+#                                              expect stale values
+# 60 (96)            firmware scratch          clock-cap attempt counter
+#                                              (cpu/intel/haswell/bootblock.c)
+# 61-7a (97-122)     FREE, outside checksum    scratch space
+# 7b-7c (123-124)    coreboot                  option table checksum
+#
+# Rules:
+#  1. Inside the checksummed range (bytes 51-79) anything written at
+#     runtime must update the checksum too. Get this wrong and coreboot
+#     sees a bad checksum and resets EVERY option to its default on the
+#     next boot. SeaBIOS's setup does this correctly; raw pokes do not.
+#  2. Outside that range there is no checksum and nothing initialises
+#     the bytes, so treat whatever you read as arbitrary and range-check
+#     it. A stale value once made a debug flag read as "enabled".
+#  3. A bit used by SeaBIOS alone still has to be recorded above, or the
+#     next coreboot option added here will land on top of it.
+# =================================================================
+
 # -----------------------------------------------------------------
 entries
 

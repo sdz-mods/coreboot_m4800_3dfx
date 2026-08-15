@@ -33,6 +33,10 @@ static int is_clock_cap_ratio(u8 ratio)
  * than looping. The byte deliberately sits outside the option table's
  * checksummed range so writing it cannot disturb the setup options, and it is
  * not part of the option table at all - it is firmware scratch space.
+ *
+ * Scratch is never initialised, so the read below range-checks what it finds.
+ * The board's cmos.layout carries the full byte-by-byte map of who owns what,
+ * including bits used only by SeaBIOS; record any new scratch there too.
  */
 #define CAP_TRIES_CMOS		0x60
 #define CAP_TRIES_MAX		2
