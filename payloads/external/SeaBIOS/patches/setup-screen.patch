@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..79b114a0 100644
+index 1effd802..9d64a04b 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -8,9 +8,12 @@
@@ -20,12 +20,12 @@ index 1effd802..79b114a0 100644
  #include "util.h" // irqtimer_calc
  #include "tcgbios.h" // tpm_*
 +#include "x86.h" // inb, outb
- 
+
  /****************************************************************
   * Helper search functions
 @@ -456,11 +460,83 @@ static int BootRetryTime;
  static int CheckFloppySig = 1;
- 
+
  #define DEFAULT_PRIO           9999
 +#define SETUP_CMOS_BOOT_ORDER	52
 +#define SETUP_CMOS_USB_FIXED_DISK	51
@@ -36,7 +36,7 @@ index 1effd802..79b114a0 100644
 +#define SETUP_CMOS_SD_FIXED_DISK	72	/* bit 7 */
 +#define SETUP_SD_FIXED_AUTO	0
 +#define SETUP_SD_FIXED_ALL	1
- 
+
  static int DefaultFloppyPrio = 101;
  static int DefaultCDPrio     = 102;
  static int DefaultHDPrio     = 103;
@@ -105,7 +105,7 @@ index 1effd802..79b114a0 100644
 +
 +    return mode;
 +}
- 
+
  void
  boot_init(void)
 @@ -487,6 +563,8 @@ boot_init(void)
@@ -115,12 +115,12 @@ index 1effd802..79b114a0 100644
 +    } else {
 +        boot_setup_default_order();
      }
- 
+
      BootRetryTime = romfile_loadint("etc/boot-fail-wait", 60*1000);
 @@ -521,6 +599,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
  #define IPL_TYPE_BCV         0x81
  #define IPL_TYPE_HALT        0xf0
- 
+
 +static int
 +drive_is_usb(struct drive_s *drive)
 +{
@@ -150,7 +150,7 @@ index 1effd802..79b114a0 100644
 +    bootentry_add(IPL_TYPE_HARDDISK, defPrio(prio, defaultprio)
                    , (u32)drive, desc);
  }
- 
+
 @@ -618,7 +714,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_cbfs(void *data, const char *desc, int prio)
@@ -158,11 +158,11 @@ index 1effd802..79b114a0 100644
 -    bootentry_add(IPL_TYPE_CBFS, defPrio(prio, DEFAULT_PRIO), (u32)data, desc);
 +    bootentry_add(IPL_TYPE_CBFS, defPrio(prio, DefaultCBFSPrio), (u32)data, desc);
  }
- 
- 
+
+
 @@ -681,6 +777,229 @@ get_keystroke(int msec)
   ****************************************************************/
- 
+
  #define DEFAULT_BOOTMENU_WAIT 2500
 +#define SETUP_MENU_KEY 0x53
 +#define SETUP_3DFX_RESET_KEY	'R'
@@ -387,24 +387,49 @@ index 1effd802..79b114a0 100644
 +struct setup_save_exit_state {
 +    int selected;
 +};
- 
+
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,188 +1009,2954 @@ static const char menuchars[] = {
+@@ -690,180 +1009,2963 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
- 
+
 -// Show IPL option menu.
 -void
 -interactive_bootmenu(void)
++/* Compose before displaying: clearing a row must not blank the hardware
++ * screen before its replacement text is ready. Both character and attribute
++ * participate in the comparison so moving a highlight updates just its cells.
++ */
++static u16 SetupScreen[25][80];
++static u16 SetupDisplayed[25][80];
++
 +static void
-+setup_set_cursor(u8 row, u8 col)
++setup_screen_init(void)
  {
 -    if (! CONFIG_BOOTMENU)
 -        return;
 -    int show_boot_menu = romfile_loadint("etc/show-boot-menu", 1);
 -    if (!show_boot_menu)
 -        return;
++    int row, col;
++    for (row = 0; row < 25; row++)
++        for (col = 0; col < 80; col++) {
++            SetupScreen[row][col] = (SETUP_ATTR_NORMAL << 8) | ' ';
++            SetupDisplayed[row][col] = 0xffff;
++        }
++}
+
+-    // skip menu if only one boot device and no TPM
+-    if (show_boot_menu == 2 && !tpm_can_show_menu()
+-        && !hlist_empty(&BootList) && !BootList.first->next) {
+-        dprintf(1, "Only one boot device present. Skip boot menu.\n");
+-        printf("\n");
+-        return;
+-    }
++static void
++setup_set_cursor(u8 row, u8 col)
++{
 +    struct bregs br;
 +    memset(&br, 0, sizeof(br));
 +    br.flags = F_IF;
@@ -414,18 +439,18 @@ index 1effd802..79b114a0 100644
 +    br.dl = col;
 +    call16_int(0x10, &br);
 +}
- 
--    // skip menu if only one boot device and no TPM
--    if (show_boot_menu == 2 && !tpm_can_show_menu()
--        && !hlist_empty(&BootList) && !BootList.first->next) {
--        dprintf(1, "Only one boot device present. Skip boot menu.\n");
--        printf("\n");
--        return;
+
+-    while (get_keystroke(0) >= 0)
+-        ;
 +static void
 +setup_hide_cursor(void)
 +{
 +    struct bregs br;
-+
+
+-    char *bootmsg = romfile_loadfile("etc/boot-menu-message", NULL);
+-    int menukey = romfile_loadint("etc/boot-menu-key", 1);
+-    printf("%s", bootmsg ?: "\nPress ESC for boot menu.\n\n");
+-    free(bootmsg);
 +    memset(&br, 0, sizeof(br));
 +    br.flags = F_IF;
 +    br.ah = 0x01;
@@ -433,43 +458,7 @@ index 1effd802..79b114a0 100644
 +    br.cl = 0x00;
 +    call16_int(0x10, &br);
 +}
-+
-+static void
-+setup_puts(u8 row, u8 col, const char *str)
-+{
-+    setup_set_cursor(row, col);
-+    while (*str && col < 79) {
-+        printf("%c", *str++);
-+        col++;
-     }
-+}
- 
--    while (get_keystroke(0) >= 0)
--        ;
-+static void
-+setup_puts_attr(u8 row, u8 col, const char *str, u8 attr)
-+{
-+    struct bregs br;
- 
--    char *bootmsg = romfile_loadfile("etc/boot-menu-message", NULL);
--    int menukey = romfile_loadint("etc/boot-menu-key", 1);
--    printf("%s", bootmsg ?: "\nPress ESC for boot menu.\n\n");
--    free(bootmsg);
-+    setup_set_cursor(row, col);
-+    while (*str && col < 79) {
-+        memset(&br, 0, sizeof(br));
-+        br.flags = F_IF;
-+        br.ah = 0x09;
-+        br.al = *str++;
-+        br.bh = 0;
-+        br.bl = attr;
-+        br.cx = 1;
-+        call16_int(0x10, &br);
-+        col++;
-+        setup_set_cursor(row, col);
-+    }
-+}
- 
+
 -    u32 menutime = romfile_loadint("etc/boot-menu-wait", DEFAULT_BOOTMENU_WAIT);
 -    enable_bootsplash();
 -    int scan_code = get_keystroke(menutime);
@@ -477,30 +466,35 @@ index 1effd802..79b114a0 100644
 -    if (scan_code != menukey)
 -        return;
 +static void
-+setup_put_char_attr(u8 row, u8 col, u8 ch, u8 attr)
++setup_puts(u8 row, u8 col, const char *str)
 +{
-+    struct bregs br;
- 
++    setup_set_cursor(row, col);
++    while (*str && col < 79) {
++        printf("%c", *str++);
++        col++;
++    }
++}
+
 -    while (get_keystroke(0) >= 0)
 -        ;
-+    setup_set_cursor(row, col);
-+    memset(&br, 0, sizeof(br));
-+    br.flags = F_IF;
-+    br.ah = 0x09;
-+    br.al = ch;
-+    br.bh = 0;
-+    br.bl = attr;
-+    br.cx = 1;
-+    call16_int(0x10, &br);
++static void
++setup_puts_attr(u8 row, u8 col, const char *str, u8 attr)
++{
++    if (row >= 25)
++        return;
++    while (*str && col < 79)
++        SetupScreen[row][col++] = ((u16)attr << 8) | (u8)*str++;
 +}
- 
+
 -    printf("Select boot device:\n\n");
 -    wait_threads();
 +static void
-+setup_draw_hline(u8 row, u8 col, u8 width, u8 attr)
++setup_put_char_attr(u8 row, u8 col, u8 ch, u8 attr)
 +{
-+    u8 i;
- 
++    if (row < 25 && col < 80)
++        SetupScreen[row][col] = ((u16)attr << 8) | ch;
++}
+
 -    // Show menu items
 -    int maxmenu = 0;
 -    struct bootentry_s *pos, *boot = NULL;
@@ -508,18 +502,43 @@ index 1effd802..79b114a0 100644
 -        char desc[77];
 -        if (maxmenu >= ARRAY_SIZE(menuchars)) {
 -            break;
--        }
++static void
++setup_flush(void)
++{
++    int row, col;
++    for (row = 0; row < 25; row++) {
++        for (col = 0; col < 80;) {
++            u16 cell = SetupScreen[row][col];
++            if (SetupDisplayed[row][col] == cell) {
++                col++;
++                continue;
++            }
++            int end = col + 1;
++            while (end < 80 && SetupScreen[row][end] == cell
++                   && SetupDisplayed[row][end] != cell)
++                end++;
++            struct bregs br;
++            setup_set_cursor(row, col);
++            memset(&br, 0, sizeof(br));
++            br.flags = F_IF;
++            br.ah = 0x09;
++            br.al = cell & 0xff;
++            br.bh = 0;
++            br.bl = cell >> 8;
++            br.cx = end - col;
++            call16_int(0x10, &br);
++            while (col < end)
++                SetupDisplayed[row][col++] = cell;
+         }
 -        printf("%c. %s\n", menuchars[maxmenu]
 -               , strtcpy(desc, pos->description, ARRAY_SIZE(desc)));
 -        maxmenu++;
 -    }
 -    if (tpm_can_show_menu()) {
 -        printf("\nt. TPM Configuration\n");
--    }
-+    for (i = 0; i < width; i++)
-+        setup_put_char_attr(row, col + i, SETUP_BOX_H, attr);
+     }
 +}
- 
+
 -    // Get key press.  If the menu key is ESC, do not restart boot unless
 -    // 1.5 seconds have passed.  Otherwise users (trained by years of
 -    // repeatedly hitting keys to enter the BIOS) will end up hitting ESC
@@ -532,10 +551,10 @@ index 1effd802..79b114a0 100644
 -        if (keystroke < 0) // timeout
 -            continue;
 +static void
-+setup_draw_box(u8 top, u8 left, u8 bottom, u8 right, u8 attr)
++setup_draw_hline(u8 row, u8 col, u8 width, u8 attr)
 +{
-+    u8 row;
- 
++    u8 i;
+
 -        scan_code = keystroke >> 8;
 -        int key_ascii = keystroke & 0xff;
 -        if (tpm_can_show_menu() && key_ascii == 't') {
@@ -547,10 +566,10 @@ index 1effd802..79b114a0 100644
 -            printf("\n");
 -            return;
 -        }
-+    setup_put_char_attr(top, left, SETUP_BOX_TL, attr);
-+    setup_draw_hline(top, left + 1, right - left - 1, attr);
-+    setup_put_char_attr(top, right, SETUP_BOX_TR, attr);
- 
++    for (i = 0; i < width; i++)
++        setup_put_char_attr(row, col + i, SETUP_BOX_H, attr);
++}
+
 -        maxmenu = 0;
 -        hlist_for_each_entry(pos, &BootList, node) {
 -            if (maxmenu >= ARRAY_SIZE(menuchars))
@@ -563,12 +582,21 @@ index 1effd802..79b114a0 100644
 -        }
 -        if (boot)
 -            break;
++static void
++setup_draw_box(u8 top, u8 left, u8 bottom, u8 right, u8 attr)
++{
++    u8 row;
++
++    setup_put_char_attr(top, left, SETUP_BOX_TL, attr);
++    setup_draw_hline(top, left + 1, right - left - 1, attr);
++    setup_put_char_attr(top, right, SETUP_BOX_TR, attr);
++
 +    for (row = top + 1; row < bottom; row++) {
 +        setup_put_char_attr(row, left, SETUP_BOX_V, attr);
 +        setup_put_char_attr(row, right, SETUP_BOX_V, attr);
      }
 -    printf("\n");
- 
+
 -    // Find entry and make top priority.
 -    hlist_del(&boot->node);
 -    boot->priority = 0;
@@ -577,7 +605,7 @@ index 1effd802..79b114a0 100644
 +    setup_draw_hline(bottom, left + 1, right - left - 1, attr);
 +    setup_put_char_attr(bottom, right, SETUP_BOX_BR, attr);
  }
- 
+
 -// BEV (Boot Execution Vector) list
 -struct bev_s {
 -    int type;
@@ -595,7 +623,7 @@ index 1effd802..79b114a0 100644
 +    setup_put_char_attr(row, 1, SETUP_BOX_V, attr);
 +    setup_put_char_attr(row, 78, SETUP_BOX_V, attr);
 +}
- 
+
  static void
 -add_bev(int type, u32 vector)
 +setup_clear_message(void)
@@ -611,7 +639,7 @@ index 1effd802..79b114a0 100644
 -    bev->vector = vector;
 +    setup_draw_frame_row(22, SETUP_ATTR_NORMAL);
  }
- 
+
 -// Prepare for boot - show menu and run bcvs.
 -void
 -bcv_prepboot(void)
@@ -623,7 +651,7 @@ index 1effd802..79b114a0 100644
 +    setup_clear_message();
 +    setup_puts_attr(22, 2, msg, SETUP_ATTR_STATUS);
 +}
- 
+
 -    int haltprio = find_prio("HALT");
 -    if (haltprio >= 0)
 -        bootentry_add(IPL_TYPE_HALT, haltprio, 0, "HALT");
@@ -635,7 +663,7 @@ index 1effd802..79b114a0 100644
 +                    SETUP_ATTR_STATUS);
 +    setup_puts_attr(24, 2, msg, SETUP_ATTR_STATUS);
 +}
- 
+
 -    // Map drives and populate BEV list
 -    struct bootentry_s *pos;
 -    hlist_for_each_entry(pos, &BootList, node) {
@@ -665,7 +693,7 @@ index 1effd802..79b114a0 100644
 +                 const char *line3, const char *action)
 +{
 +    int row;
- 
+
 -    // If nothing added a floppy/hd boot - add it manually.
 -    add_bev(IPL_TYPE_FLOPPY, 0);
 -    add_bev(IPL_TYPE_HARDDISK, 0);
@@ -681,20 +709,18 @@ index 1effd802..79b114a0 100644
 +    setup_puts_attr(15, 15, action, SETUP_ATTR_STATUS);
 +    setup_puts_attr(16, 15, "Press any key to return.", SETUP_ATTR_STATUS);
 +
++    setup_flush();
 +    while (get_keystroke_full(1000) < 0)
 +        ;
- }
- 
++}
++
 +static void
 +setup_draw_value_row(u8 row, const char *name, const char *value,
 +                     u8 label_attr, u8 value_attr)
 +{
 +    int len;
 +    int i;
- 
--/****************************************************************
-- * Boot code (int 18/19)
-- ****************************************************************/
++
 +    for (len = strlen(value); len > 0 && value[len - 1] == ' '; len--)
 +        ;
 +    if (len > 43)
@@ -708,28 +734,26 @@ index 1effd802..79b114a0 100644
 +        setup_puts_attr(row, SETUP_VALUE_COL + 1 + i, ch, value_attr);
 +    }
 +    setup_puts_attr(row, SETUP_VALUE_COL + 1 + len, "]", value_attr);
-+}
-+
+ }
+
 +static u8
 +setup_bcd_to_bin(u8 val)
 +{
 +    return (val & 0x0f) + ((val >> 4) * 10);
 +}
- 
+
+-/****************************************************************
+- * Boot code (int 18/19)
+- ****************************************************************/
++static void
++setup_write_datetime(const struct setup_datetime_state *dt);
+
 -// Jump to a bootup entry point.
  static void
 -call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
-+setup_write_datetime(const struct setup_datetime_state *dt);
-+
-+static void
 +setup_read_datetime(struct setup_datetime_state *dt)
  {
 -    dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
--    struct bregs br;
--    memset(&br, 0, sizeof(br));
--    br.flags = F_IF;
--    br.code = bootsegip;
--    // Set the magic number in ax and the boot drive in dl.
 +    u8 status_b;
 +    u8 year;
 +
@@ -2763,6 +2787,7 @@ index 1effd802..79b114a0 100644
 +    br.dx = 0x184f;
 +    call16_int(0x10, &br);
 +    setup_hide_cursor();
++    setup_screen_init();
 +
 +    setup_puts_attr(1, 16, "Precision M4800 3dfx Edition - Setup Utility", SETUP_ATTR_TITLE);
 +    setup_draw_box(2, 1, 23, 78, SETUP_ATTR_NORMAL);
@@ -2773,6 +2798,7 @@ index 1effd802..79b114a0 100644
 +    setup_puts(24, 0, "");
 +
 +    for (;;) {
++        setup_flush();
 +        int key = get_keystroke_full(1000);
 +        int scan_code;
 +
@@ -3467,11 +3493,11 @@ index 1effd802..79b114a0 100644
 +call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
 +{
 +    dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
-+    struct bregs br;
-+    memset(&br, 0, sizeof(br));
-+    br.flags = F_IF;
-+    br.code = bootsegip;
-+    // Set the magic number in ax and the boot drive in dl.
+     struct bregs br;
+     memset(&br, 0, sizeof(br));
+     br.flags = F_IF;
+@@ -871,7 +3973,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
+     // Set the magic number in ax and the boot drive in dl.
      br.dl = bootdrv;
      br.ax = 0xaa55;
 +    setup_3dfx_set_scaler_dos_aspect(1);
@@ -3491,9 +3517,9 @@ index 1effd802..79b114a0 100644
      farcall16(&br);
 +    setup_3dfx_set_scaler_dos_aspect(0);
  }
- 
+
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +4031,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +4063,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
@@ -3501,5 +3527,5 @@ index 1effd802..79b114a0 100644
      cbfs_run_payload(file);
 +    setup_3dfx_set_scaler_dos_aspect(0);
  }
- 
+
  // Boot from a BEV entry on an optionrom.
