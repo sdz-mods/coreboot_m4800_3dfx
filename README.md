@@ -114,7 +114,7 @@ The following table records configurations tested with this firmware.
 | Hardware or function | Windows 98 | Windows XP | Linux |
 | :--- | :---: | :---: | :---: |
 | USB 2.0 | Confirmed | Confirmed | Confirmed |
-| USB 3.0 | X | Confirmed | Confirmed |
+| USB 3.0 | Confirmed[^9] | Confirmed | Confirmed |
 | SATA HDD/SSD in AHCI mode | Confirmed | Confirmed | Confirmed |
 | SATA HDD/SSD in IDE native mode | Confirmed | Confirmed | Confirmed |
 | SATA HDD/SSD in IDE legacy mode | Confirmed | Confirmed | Confirmed |
@@ -123,7 +123,7 @@ The following table records configurations tested with this firmware.
 | HDA audio | Confirmed | Confirmed | Confirmed |
 | Laptop headphone jack | Confirmed[^5] | Confirmed | Confirmed |
 | Ethernet | Confirmed[^6] | Confirmed | Confirmed |
-| Wi-Fi and Bluetooth | X | Confirmed | Confirmed |
+| Wi-Fi and Bluetooth | Confirmed[^10] | Confirmed | Confirmed |
 | Wireless kill switch | Confirmed | Confirmed | Confirmed |
 | SD card reader | Confirmed[^8] | Confirmed | Confirmed |
 | ExpressCard slot | Confirmed | Confirmed | Confirmed |
@@ -139,7 +139,7 @@ The following table records configurations tested with this firmware.
 | Laptop eSATA port | Confirmed | Confirmed | Confirmed |
 | Docking-station VGA output | Confirmed | Confirmed | Confirmed |
 | Docking-station USB 2.0 | Confirmed | Confirmed | Confirmed |
-| Docking-station USB 3.0 | X | Confirmed | Confirmed |
+| Docking-station USB 3.0 | Confirmed[^9] | Confirmed | Confirmed |
 | Docking-station PS/2 mouse | Confirmed | Confirmed | Confirmed |
 | Docking-station PS/2 keyboard | Confirmed | Confirmed | Confirmed |
 | Docking-station Ethernet | Confirmed[^6] | Confirmed | Confirmed |
@@ -185,6 +185,11 @@ supported by that operating system.
       [sdz-mods/O2-OZ777_W98](https://github.com/sdz-mods/O2-OZ777_W98)
       driver.
 
+[^9]: Under Windows 98, USB 3.0 on the laptop and docking station requires
+      [xhci98](https://github.com/yeokm1/xhci98).
+[^10]: Under Windows 98, Wi-Fi and Bluetooth are confirmed with the AetherPHY
+       and AetherPHY PRO wireless cards.
+
 ## Setup Utility
 
 Press **Delete** at the SeaBIOS boot prompt to open the
@@ -196,13 +201,27 @@ The setup utility contains:
 | --- | --- |
 | Info | System, CPU, memory, 3dfx card, VBIOS, coreboot, and SeaBIOS information |
 | Main | RTC date and time |
-| Advanced | SATA mode, mSATA controller, HDA, CPU turbo/clock cap/hyperthreading/core count/cache, VGA mux routing, and docking-station serial/parallel ports |
-| Boot | Boot order and boot-prompt delay |
-| 3dfx | MXM card information, telemetry, and persistent card settings |
+| Advanced | SATA mode, mSATA controller, HDA, CPU turbo/clock cap/hyperthreading/core count/cache, Dock Super I/O, serial/parallel ports and LPT mode, Undock/RFKILL SMM handler, and WLAN/WWAN-SWLAN/Bluetooth radio controls |
+| Boot | Boot order, boot-prompt delay, USB Disk Mapping, and SD Card Mapping |
+| 3dfx | MXM card information and telemetry, GPU core voltage, framebuffer size, and blank-fix settings |
+| Panel | Backlight, DOS-mode 4:3 aspect ratio, scaling filter and parameters, contrast, edge enhancement, and RGB white balance |
 | Save & Exit | Save, discard, restore defaults, or reset the MXM card settings |
 
-Platform settings are stored in CMOS and applied by coreboot on the next
-boot.
+Platform and boot settings are stored in CMOS and used by coreboot and
+SeaBIOS on the next boot. **F1** opens contextual help; **F10** saves the
+current page's settings. On the 3dfx and Panel pages, F10 applies settings
+directly to the MXM card instead. **F9** loads defaults for pages that offer
+it; save or apply them to keep the changes.
+
+The mSATA Controller option is available only in IDE native mode. Dock COM
+and LPT options require Dock Super I/O to be enabled; LPT Mode also requires
+the parallel port to be enabled. The Undock/RFKILL SMM handler has a separate
+switch, and the WLAN, WWAN/SWLAN, and Bluetooth radios have individual controls.
+
+USB Disk Mapping and SD Card Mapping offer **Auto** and **All**. Auto exposes
+a USB device or SD card as a fixed BIOS disk only when booting from it; All
+exposes those devices even when booting elsewhere. Use Auto to avoid duplicate
+USB/SD drives under Windows 98.
 
 ### 3dfx MXM Control
 
@@ -225,12 +244,30 @@ Displayed information includes:
 
 Configurable card settings include:
 
-- Panel backlight
-- VSA-100 core voltage
+- GPU core voltage
 - Framebuffer size on M4800 cards
 - VSA NT blank fix on M4800 cards
 
-These values are stored on the MXM card rather than in laptop CMOS.
+These values are stored on the MXM card rather than in laptop CMOS. On
+M3800 cards the Avenger blank fix is always enabled and is not user-selectable.
+Framebuffer-size changes require a reboot; use 32 MB under Windows 98.
+
+### Panel and Scaler Controls
+
+The Panel page provides the following settings on supported MXM cards:
+
+- Panel backlight level.
+- Force 4:3 for DOS modes, to pillarbox narrow modes instead of stretching
+  them. SeaBIOS itself uses a stretched image during boot; this setting takes
+  effect after the operating system takes over.
+- Scaling filter: Mitchell, Keys, Gaussian, or Lanczos-2, with adjustable
+  parameters where supported. Each filter family retains its own parameters.
+- Contrast (0-100) and edge enhancement (0-30; 0 disables enhancement).
+- Red, green, and blue white balance (0-100 per channel; 50 is neutral).
+
+These settings are stored on the MXM card and applied with **F10**. **F9**
+loads panel defaults for subsequent application. **Page Up/Page Down** jump
+to the ends of the selected setting's range.
 
 ## VGA Routing
 
@@ -239,8 +276,7 @@ The external analog VGA output can be routed to:
 - The laptop VGA connector
 - The docking-station VGA connector
 
-The routing is controlled through the Dell EC. The integrated-GPU route is
-not used by this project.
+The routing is controlled through the Dell EC.
 
 ## Boot Behavior
 
@@ -255,6 +291,7 @@ not used by this project.
 ## Known Limitations
 
 - S3 suspend/standby is not supported.
+- Windows 98's **Restart in MS-DOS mode** is currently unsupported.
 
 ## Building
 
