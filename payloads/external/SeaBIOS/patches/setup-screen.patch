@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..4b4568be 100644
+index 1effd802..90004c69 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -8,9 +8,12 @@
@@ -15,15 +15,16 @@ index 1effd802..4b4568be 100644
  #include "hw/rtc.h" // rtc_read
  #include "hw/usb.h" // struct usbdevice_s
  #include "list.h" // hlist_node
-@@ -21,6 +24,7 @@
+@@ -21,6 +24,8 @@
  #include "string.h" // memset
  #include "util.h" // irqtimer_calc
  #include "tcgbios.h" // tpm_*
 +#include "x86.h" // inb, outb
++#include "std/acpi.h" // FADT, FACS Global Lock
 
  /****************************************************************
   * Helper search functions
-@@ -456,11 +460,83 @@ static int BootRetryTime;
+@@ -456,11 +461,83 @@ static int BootRetryTime;
  static int CheckFloppySig = 1;
 
  #define DEFAULT_PRIO           9999
@@ -108,7 +109,7 @@ index 1effd802..4b4568be 100644
 
  void
  boot_init(void)
-@@ -487,6 +563,8 @@ boot_init(void)
+@@ -487,6 +564,8 @@ boot_init(void)
              case 4: DefaultBEVPrio = i;    break;
              }
          }
@@ -117,7 +118,7 @@ index 1effd802..4b4568be 100644
      }
 
      BootRetryTime = romfile_loadint("etc/boot-fail-wait", 60*1000);
-@@ -521,6 +599,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
+@@ -521,6 +600,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
  #define IPL_TYPE_BCV         0x81
  #define IPL_TYPE_HALT        0xf0
 
@@ -137,7 +138,7 @@ index 1effd802..4b4568be 100644
  static void
  bootentry_add(int type, int prio, u32 data, const char *desc)
  {
-@@ -593,7 +684,12 @@ boot_add_floppy(struct drive_s *drive, const char *desc, int prio)
+@@ -593,7 +685,12 @@ boot_add_floppy(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_hd(struct drive_s *drive, const char *desc, int prio)
  {
@@ -151,7 +152,7 @@ index 1effd802..4b4568be 100644
                    , (u32)drive, desc);
  }
 
-@@ -618,7 +714,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
+@@ -618,7 +715,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_cbfs(void *data, const char *desc, int prio)
  {
@@ -160,7 +161,7 @@ index 1effd802..4b4568be 100644
  }
 
 
-@@ -681,6 +777,231 @@ get_keystroke(int msec)
+@@ -681,6 +778,231 @@ get_keystroke(int msec)
   ****************************************************************/
 
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -392,7 +393,7 @@ index 1effd802..4b4568be 100644
 
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,180 +1011,3085 @@ static const char menuchars[] = {
+@@ -690,180 +1012,3452 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
 
@@ -689,6 +690,8 @@ index 1effd802..4b4568be 100644
 -            add_bev(pos->type, pos->data);
 -            break;
 -        }
++static void setup_battery_service(void);
++
 +static void
 +setup_help_popup(const char *title, const char *line1, const char *line2,
 +                 const char *line3, const char *action)
@@ -708,8 +711,8 @@ index 1effd802..4b4568be 100644
 +    setup_puts_attr(16, 15, "Press any key to return.", SETUP_ATTR_STATUS);
 +
 +    setup_flush();
-+    while (get_keystroke_full(1000) < 0)
-+        ;
++    while (get_keystroke_full(20) < 0)
++        setup_battery_service();
 +}
 +
 +static void
@@ -2237,6 +2240,367 @@ index 1effd802..4b4568be 100644
 +    setup_footer("F1 Help  Tab Menu  ESC Reboot");
 +}
 +
++/* Main-page battery telemetry uses the EC register map in power.asl.
++ * Hold the same FACS Global Lock as the SMM poller across the entire
++ * selector/read sequence. Never wait for the lock, and bound the whole
++ * snapshot so a missing or unresponsive EC cannot hang Setup.
++ */
++#define SETUP_EC_DATA 0x930
++#define SETUP_EC_CMD  0x934
++#define SETUP_EC_OBF  1
++#define SETUP_EC_IBF  2
++#define SETUP_EC_BURST 0x10
++
++struct setup_battery_state {
++    int valid;
++    u8 present, ac, state;
++    u16 current, voltage, remaining, full, design;
++};
++static struct setup_battery_state SetupBattery;
++static u32 *SetupEcLock;
++static u16 SetupPm1Control;
++static u32 SetupBatteryNext;
++static int SetupBatteryPolled;
++static int SetupEcLockHeld;
++static u8 SetupEcPhase, SetupEcAddress;
++static unsigned int SetupBatteryFailures;
++
++/* A timed-out EC command still owns its transaction. Resume it while
++ * retaining the Global Lock, even if the user leaves Main. Otherwise a
++ * late reply can wedge both Setup and SMM behind OBF, or be mistaken for
++ * the next request. Only the selector byte is ever written here.
++ */
++
++static void
++setup_battery_init(void)
++{
++    struct fadt_descriptor_rev1 *fadt = find_acpi_table(FACP_SIGNATURE);
++    SetupEcLock = NULL;
++    SetupBatteryPolled = 0;
++    SetupEcLockHeld = SetupEcPhase = SetupBatteryFailures = 0;
++    memset(&SetupBattery, 0, sizeof(SetupBattery));
++    if (!fadt || fadt->length < sizeof(*fadt) || !fadt->firmware_ctrl)
++        return;
++    struct facs_descriptor_rev1 *facs = (void*)fadt->firmware_ctrl;
++    if (((u32)facs & 63) || facs->signature != FACS_SIGNATURE
++        || facs->length < sizeof(*facs))
++        return;
++    SetupEcLock = (void*)((u8*)facs + offsetof(struct facs_descriptor_rev1, global_lock));
++    SetupPm1Control = fadt->pm1a_cnt_blk <= 0xffff ? fadt->pm1a_cnt_blk : 0;
++}
++
++static int
++setup_ec_wait(u8 mask, u8 value, u32 deadline)
++{
++    u32 step = timer_calc(10);
++    for (;;) {
++        if (timer_check(deadline) || timer_check(step))
++            return -1;
++        if ((inb(SETUP_EC_CMD) & mask) == value)
++            return 0;
++    }
++}
++
++static int
++setup_ec_finish(u8 *value, u32 deadline)
++{
++    while (SetupEcPhase) {
++        switch (SetupEcPhase) {
++        case 1: /* Read command accepted: send its address. */
++            if (setup_ec_wait(SETUP_EC_IBF, 0, deadline))
++                return -1;
++            outb(SetupEcAddress, SETUP_EC_DATA);
++            SetupEcPhase = 2;
++            break;
++        case 2: /* Consume our reply, including a late reply on recovery. */
++            if (setup_ec_wait(SETUP_EC_OBF, SETUP_EC_OBF, deadline))
++                return -1;
++            {
++                u8 data = inb(SETUP_EC_DATA);
++                if (value)
++                    *value = data;
++            }
++            SetupEcPhase = 0;
++            break;
++        case 3: /* Write command accepted: select the battery-index register. */
++            if (setup_ec_wait(SETUP_EC_IBF, 0, deadline))
++                return -1;
++            outb(0x03, SETUP_EC_DATA);
++            SetupEcPhase = 4;
++            break;
++        case 4:
++            if (setup_ec_wait(SETUP_EC_IBF, 0, deadline))
++                return -1;
++            outb(1, SETUP_EC_DATA); /* BAT0 */
++            SetupEcPhase = 5;
++            break;
++        case 5:
++            if (setup_ec_wait(SETUP_EC_IBF, 0, deadline))
++                return -1;
++            SetupEcPhase = 0;
++            break;
++        }
++    }
++    return 0;
++}
++
++static int
++setup_ec_read(u8 addr, u8 *value, u32 deadline)
++{
++    if (SetupEcPhase || timer_check(deadline)
++        || (inb(SETUP_EC_CMD) & (SETUP_EC_IBF | SETUP_EC_OBF | SETUP_EC_BURST)))
++        return -1;
++    SetupEcAddress = addr;
++    SetupEcPhase = 1;
++    outb(0x80, SETUP_EC_CMD);
++    return setup_ec_finish(value, deadline);
++}
++
++static int
++setup_ec_select_battery(u32 deadline)
++{
++    if (SetupEcPhase || timer_check(deadline)
++        || (inb(SETUP_EC_CMD) & (SETUP_EC_IBF | SETUP_EC_OBF | SETUP_EC_BURST)))
++        return -1;
++    SetupEcAddress = 0x03;
++    SetupEcPhase = 3;
++    outb(0x81, SETUP_EC_CMD);
++    return setup_ec_finish(NULL, deadline);
++}
++
++static int
++setup_ec_word(u8 addr, u16 *value, u32 deadline)
++{
++    u8 hi, lo, again;
++    /* Detect a carry/update between byte reads instead of displaying a
++     * torn word. The next refresh retries a rejected snapshot.
++     */
++    if (setup_ec_read(addr + 1, &hi, deadline)
++        || setup_ec_read(addr, &lo, deadline)
++        || setup_ec_read(addr + 1, &again, deadline) || hi != again)
++        return -1;
++    *value = ((u16)hi << 8) | lo;
++    return 0;
++}
++
++/* SeaBIOS targets i386 and cannot link libatomic. The M4800 supports
++ * CMPXCHG; use it explicitly for the shared FACS word.
++ */
++static u32
++setup_ec_lock_cmpxchg(u32 old, u32 value)
++{
++    asm volatile("lock; cmpxchgl %2, %1"
++                 : "+a" (old), "+m" (*SetupEcLock)
++                 : "r" (value) : "memory", "cc");
++    return old;
++}
++
++static u32
++setup_ec_unlock(void)
++{
++    u32 old = *(volatile u32*)SetupEcLock;
++    for (;;) {
++        u32 actual = setup_ec_lock_cmpxchg(old, old & ~3u);
++        if (actual == old)
++            return old;
++        old = actual;
++    }
++}
++
++static void
++setup_battery_release(void)
++{
++    if (!SetupEcLockHeld)
++        return;
++    if ((setup_ec_unlock() & 1) && SetupPm1Control)
++        outw(inw(SetupPm1Control) | (1 << 2), SetupPm1Control);
++    SetupEcLockHeld = 0;
++}
++
++static void
++setup_battery_service(void)
++{
++    if (!SetupEcLockHeld)
++        return;
++    /* Background recovery is bounded to 2 ms per GUI iteration. SMM must
++     * not start another transaction while our command is still in flight.
++     */
++    if (SetupEcPhase && setup_ec_finish(NULL, timer_calc(2)))
++        return;
++    setup_battery_release();
++    SetupBatteryNext = timer_calc(100);
++}
++
++static void
++setup_battery_failed(void)
++{
++    if (!SetupBatteryFailures++)
++        dprintf(1, "Setup battery: retrying EC read (phase=%u addr=%02x)\n",
++                SetupEcPhase, SetupEcAddress);
++    /* Keep the last complete snapshot until another read succeeds. */
++}
++
++static void
++setup_battery_refresh(void)
++{
++    if (SetupEcLockHeld || (SetupBatteryPolled && !timer_check(SetupBatteryNext)))
++        return;
++    SetupBatteryPolled = 1;
++    SetupBatteryNext = timer_calc(1000);
++    if (!SetupEcLock) {
++        setup_battery_failed();
++        return;
++    }
++    u32 old = *(volatile u32*)SetupEcLock;
++    if ((old & 2) || setup_ec_lock_cmpxchg(old, (old & ~1u) | 2) != old) {
++        setup_battery_failed();
++        return;
++    }
++    SetupEcLockHeld = 1;
++    struct setup_battery_state next;
++    memset(&next, 0, sizeof(next));
++    u32 deadline = timer_calc(50);
++    u8 status, final;
++    if (setup_ec_read(0x06, &status, deadline))
++        goto failed;
++    next.ac = status & 1;
++    next.present = !!(status & 2);
++    if (next.present) {
++        if (setup_ec_select_battery(deadline)
++            || setup_ec_read(0x10, &next.state, deadline)
++            || setup_ec_word(0x12, &next.current, deadline)
++            || setup_ec_word(0x14, &next.voltage, deadline)
++            || setup_ec_word(0x16, &next.remaining, deadline)
++            || setup_ec_word(0x1e, &next.full, deadline)
++            || setup_ec_word(0x20, &next.design, deadline)
++            || setup_ec_read(0x06, &final, deadline)
++            || ((status ^ final) & 3))
++            goto failed;
++    }
++    next.valid = 1;
++    SetupBattery = next;
++    if (SetupBatteryFailures) {
++        dprintf(1, "Setup battery: reads recovered after %u retries\n",
++                SetupBatteryFailures);
++        SetupBatteryFailures = 0;
++    }
++    setup_battery_release();
++    return;
++failed:
++    setup_battery_failed();
++    /* No command in flight (e.g. a torn word): release immediately.
++     * An incomplete command is finished by setup_battery_service().
++     */
++    if (!SetupEcPhase)
++        setup_battery_release();
++}
++
++static int
++setup_battery_current(int *current)
++{
++    const struct setup_battery_state *b = &SetupBattery;
++    if (!b->valid || !b->present || b->current == 0x8000
++        || (b->state & ~7) || (b->state & 3) == 3)
++        return -1;
++    *current = (s16)b->current; /* EC signed mA: positive charge, negative drain */
++    if (((b->state & 2) && *current < 0)
++        || ((b->state & 1) && *current > 0)
++        || (!(b->state & 3) && *current))
++        return -1;
++    return 0;
++}
++
++static void
++setup_battery_row(u8 row, const char *label, const char *value)
++{
++    setup_draw_frame_row(row, SETUP_ATTR_NORMAL);
++    setup_puts_attr(row, SETUP_LABEL_COL, label, SETUP_ATTR_DISABLED);
++    setup_puts_attr(row, SETUP_VALUE_COL, value, SETUP_ATTR_DISABLED);
++}
++
++static void
++setup_draw_battery(void)
++{
++    const struct setup_battery_state *b = &SetupBattery;
++    char value[44];
++    const char *state;
++    int available = b->valid && b->present;
++    int current = 0;
++    int current_valid = !setup_battery_current(&current);
++    u32 magnitude = current < 0 ? -current : current;
++    int voltage_valid = available && b->voltage && b->voltage != 0xffff;
++
++    setup_puts_attr(9, SETUP_LABEL_COL, "BATTERY", SETUP_ATTR_NORMAL);
++    if (!b->valid)
++        snprintf(value, sizeof(value), "Unavailable");
++    else if (!b->present)
++        snprintf(value, sizeof(value), "Not installed%s", b->ac ? " (AC)" : "");
++    else {
++        if ((b->state & ~7) || (b->state & 3) == 3)
++            state = "Unknown";
++        else if (b->state & 1)
++            state = "Discharging";
++        else if (b->state & 2)
++            state = "Charging";
++        else if (b->ac && b->full && b->full != 0xffff
++                 && b->remaining != 0xffff && b->remaining >= b->full)
++            state = "Full";
++        else
++            state = b->ac ? "Not charging" : "Idle";
++        char percent[8];
++        if (b->full && b->full != 0xffff && b->remaining != 0xffff) {
++            u32 pct = 100u * b->remaining / b->full;
++            snprintf(percent, sizeof(percent), "%u%%", pct > 100 ? 100 : pct);
++        } else
++            snprintf(percent, sizeof(percent), "--");
++        snprintf(value, sizeof(value), "%s - %s%s%s",
++                 percent, state,
++                 b->ac ? " (AC)" : "", (b->state & 4) ? " LOW" : "");
++    }
++    setup_battery_row(10, "Charge / Status", value);
++    snprintf(value, sizeof(value), "--");
++    if (available && b->design && b->design != 0xffff && b->full != 0xffff)
++        snprintf(value, sizeof(value), "%u%% of design capacity",
++                 (100u * b->full + b->design / 2) / b->design);
++    setup_battery_row(11, "Health", value);
++
++    setup_puts_attr(13, SETUP_LABEL_COL, "BATTERY POWER", SETUP_ATTR_NORMAL);
++    snprintf(value, sizeof(value), "--");
++    if (voltage_valid && current_valid) {
++        u32 mw = magnitude * b->voltage / 1000;
++        snprintf(value, sizeof(value), "%u.%u W %s", mw / 1000,
++                 (mw % 1000) / 100,
++                 current > 0 ? "charging" : current < 0 ? "discharging" : "(idle)");
++    }
++    setup_battery_row(14, "Power", value);
++    snprintf(value, sizeof(value), "--");
++    if (voltage_valid)
++        snprintf(value, sizeof(value), "%u.%c%c V", b->voltage / 1000,
++                 '0' + (b->voltage % 1000) / 100,
++                 '0' + (b->voltage % 100) / 10);
++    setup_battery_row(15, "Voltage", value);
++    snprintf(value, sizeof(value), "--");
++    if (current_valid)
++        snprintf(value, sizeof(value), "%s%u.%c%c%c A", current > 0 ? "+" : current < 0 ? "-" : "",
++                 magnitude / 1000, '0' + (magnitude % 1000) / 100,
++                 '0' + (magnitude % 100) / 10, '0' + magnitude % 10);
++    setup_battery_row(16, "Current", value);
++
++    setup_puts_attr(18, SETUP_LABEL_COL, "BATTERY CAPACITY", SETUP_ATTR_NORMAL);
++    snprintf(value, sizeof(value), "--");
++    if (available && b->design && b->design != 0xffff)
++        snprintf(value, sizeof(value), "%u mAh", b->design);
++    setup_battery_row(19, "Design", value);
++    snprintf(value, sizeof(value), "--");
++    if (available && b->full != 0xffff)
++        snprintf(value, sizeof(value), "%u mAh", b->full);
++    setup_battery_row(20, "Full Charge (after wear)", value);
++    snprintf(value, sizeof(value), "--");
++    if (available && b->remaining != 0xffff)
++        snprintf(value, sizeof(value), "%u mAh", b->remaining);
++    setup_battery_row(21, "Remaining Now", value);
++}
++
 +/* SeaBIOS snprintf ignores decimal field widths. Emit all digits ourselves
 + * so the old field/template cannot leave a trailing zero (5 becoming 50).
 + */
@@ -2277,6 +2641,7 @@ index 1effd802..4b4568be 100644
 +static void
 +setup_draw_main_page(const struct setup_datetime_state *dt, int focus)
 +{
++    setup_battery_refresh();
 +    setup_clear_page();
 +    setup_puts_attr(6, SETUP_LABEL_COL, "System Time", SETUP_ATTR_NORMAL);
 +    setup_puts_attr(7, SETUP_LABEL_COL, "System Date (DD/MM/YYYY)", SETUP_ATTR_NORMAL);
@@ -2288,6 +2653,7 @@ index 1effd802..4b4568be 100644
 +    setup_draw_datetime_component(7, 34, dt->day, 2, 3, dt, focus);
 +    setup_draw_datetime_component(7, 37, dt->month, 2, 4, dt, focus);
 +    setup_draw_datetime_component(7, 40, dt->year, 4, 5, dt, focus);
++    setup_draw_battery();
 +    setup_footer("Tab Menu  Up/Down Field  Type Digits  Enter Next  F10 Save");
 +}
 +
@@ -2876,6 +3242,7 @@ index 1effd802..4b4568be 100644
 +    setup_3dfx_read_settings(&mxm);
 +    setup_panel_baseline_set(&mxm);   /* Apply diffs against what was read */
 +    setup_read_datetime(&dt);
++    setup_battery_init();
 +    dt.selected = 0;
 +    save.selected = 0;
 +
@@ -2903,12 +3270,13 @@ index 1effd802..4b4568be 100644
 +    setup_puts(24, 0, "");
 +
 +    for (;;) {
++        setup_battery_service();
 +        setup_flush();
-+        int key = get_keystroke_full(1000);
++        int key = get_keystroke_full(SetupEcLockHeld ? 20 : 1000);
 +        int scan_code;
 +
 +        if (key < 0) {
-+            if (menu == SETUP_MENU_MAIN && focus == SETUP_FOCUS_PAGE)
++            if (menu == SETUP_MENU_MAIN)
 +                setup_draw_main_page(&dt, focus);
 +            continue;
 +        }
@@ -3619,7 +3987,7 @@ index 1effd802..4b4568be 100644
      struct bregs br;
      memset(&br, 0, sizeof(br));
      br.flags = F_IF;
-@@ -871,7 +4097,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
+@@ -871,7 +4465,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
      // Set the magic number in ax and the boot drive in dl.
      br.dl = bootdrv;
      br.ax = 0xaa55;
@@ -3642,7 +4010,7 @@ index 1effd802..4b4568be 100644
  }
 
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +4187,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +4555,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
