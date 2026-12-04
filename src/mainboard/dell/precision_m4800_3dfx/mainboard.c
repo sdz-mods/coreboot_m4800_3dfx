@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <acpi/acpi.h>
+#include <acpi/acpi_gnvs.h>
+#include <cpu/x86/smm.h>
+#include <soc/nvs.h>
+#include "ec_global_lock.h"
 #include <arch/cpu.h>
 #include <arch/io.h>
 #include <bootstate.h>
@@ -110,8 +114,22 @@ static void arm_ec_event_smi(void *unused)
 }
 BOOT_STATE_INIT_ENTRY(BS_POST_DEVICE, BS_ON_ENTRY, arm_ec_event_smi, NULL);
 
+/* Tables now exist; latch the FACS address in SMRAM before handing off to
+ * the payload. This also runs when the periodic handler is disabled.
+ */
+static void init_ec_global_lock(void *unused)
+{
+	apm_control(M4800_APM_EC_LOCK_INIT);
+}
+BOOT_STATE_INIT_ENTRY(BS_WRITE_TABLES, BS_ON_EXIT, init_ec_global_lock, NULL);
+
 void mainboard_fill_fadt(acpi_fadt_t *fadt)
 {
+	struct global_nvs *nvs = acpi_get_gnvs();
+
+	if (nvs)
+		nvs->ec_facs = fadt->firmware_ctrl;
+
 	/*
 	 * Never advertise a CMOS century byte: its classic location (0x32,
 	 * byte 50) sits inside the option table's checksummed range, so OS

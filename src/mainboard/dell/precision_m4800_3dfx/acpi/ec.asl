@@ -45,6 +45,7 @@
                 Return (ECRS) /* \_SB_.PCI0.LPCB.ECDV.ECRS */
             }
 
+            Name (_GLK, One)  // EC interface shared with the SMM poller
             Name (_GPE, 0x10)  // _GPE: General Purpose Events
             Name (ECIB, Buffer (0xFF){})
             OperationRegion (ECOR, EmbeddedControl, Zero, 0xFF)

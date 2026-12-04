@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <arch/io.h>
+#include <acpi/acpi.h>
+#include <console/console.h>
+#include <soc/nvs.h>
+#include <string.h>
+#include "ec_global_lock.h"
 #include <cpu/x86/smm.h>
 #include <southbridge/intel/lynxpoint/pch.h>
 
@@ -18,10 +23,11 @@
  *
  * Dock presence is EC RAM byte 0x2D (0x01 docked, 0xFF undocked), read through
  * the MEC's ACPI EC interface (I/O 0x930 data / 0x934 command-status). Those
- * ports are shared with the OS EC driver, so a read is skipped whenever the EC
- * is mid-transaction (IBF/OBF/BURST set); a skipped tick just retries 16 ms
- * later. coreboot arms the PCH software-SMI timer at boot (see mainboard.c)
- * and this handler polls on each tick.
+ * ports are shared with the OS EC driver. Hold the FACS Global Lock for
+ * the complete poll, and retain the IBF/OBF/BURST checks as additional guards.
+ * If the lock is unavailable, skip this tick and try again 16 ms later.
+ * coreboot arms the PCH software-SMI timer at boot (see mainboard.c), and
+ * this handler polls on each tick.
  */
 #define EC_DATA			0x930	/* EC data port */
 #define EC_CMD			0x934	/* EC command / status port */
@@ -64,9 +70,9 @@
  * Leave the EC completely alone for the first ~90 s after boot (5625 ticks
  * at 16 ms). Windows 98's boot-time EC handling is disrupted by the polling
  * (slow, choppy loading screen that never finishes); by the time the grace
- * period ends every OS is at an idle desktop where the shared-channel
- * accesses coexist fine. The trade-off: undocking within the first ~90 s is
- * unguarded and can hang the bus.
+ * period ends most systems have reached the desktop. Retain this workaround
+ * during initial Global Lock testing; remove it only in a separate test.
+ * Undocking within the first ~90 s is unguarded and can hang the bus.
  */
 #define DOCK_GRACE_TICKS	5625
 
@@ -74,8 +80,39 @@
    the borrowed 32-bit context; touching the EC over LPC then can wedge it. */
 extern int call32_smm_in_flight;
 
-/* Read one EC RAM byte, but only if the OS is not using the EC right now.
-   Returns 0 with *val on success, -1 to skip this tick. */
+/* Copy the boot-time address once; never follow an OS-writable GNVS pointer
+ * during runtime. If the handoff is absent/invalid, skip EC polling entirely.
+ */
+static volatile uint32_t *ec_global_lock;
+
+int mainboard_smi_apmc(u8 command)
+{
+	static bool initialized;
+	uintptr_t address;
+	acpi_facs_t *facs;
+
+	if (command != M4800_APM_EC_LOCK_INIT || initialized)
+		return 0;
+	initialized = true;
+	if (!gnvs)
+		return 0;
+	address = gnvs->ec_facs;
+	if (address < 0x100000 || (address & 63) ||
+	    smm_points_to_smram((void *)address, sizeof(*facs)))
+		return 0;
+	facs = (void *)address;
+	if (memcmp(facs->signature, "FACS", 4) || facs->length < sizeof(*facs))
+		return 0;
+	ec_global_lock = (void *)(address + offsetof(acpi_facs_t, global_lock));
+	printk(BIOS_INFO, "M4800 EC: FACS Global Lock at %p, 90s grace retained\n",
+	       (void *)ec_global_lock);
+	return 0;
+}
+
+/* Read one EC RAM byte while the caller owns the Global Lock.
+ * The hardware flags alone do NOT prove that an OS transaction is finished.
+ * Returns 0 with *val on success, -1 to skip this tick.
+ */
 static int ec_read(u8 addr, u8 *val)
 {
 	int t;
@@ -155,6 +192,9 @@ void mainboard_smi_swsmi_tmr(void)
 	if (call32_smm_in_flight)
 		return;
 
+	if (!ec_global_lock || !ec_global_lock_try(ec_global_lock))
+		goto rearm;
+
 	/*
 	 * Wireless master switch. On a change drive the radios: off kills all;
 	 * on restores each radio to its CMOS enable option. The physical switch
@@ -184,6 +224,12 @@ void mainboard_smi_swsmi_tmr(void)
 			dock_gone = 1;
 		}
 	}
+
+	/* An OS waiting on us must receive its ACPI Global Lock release event.
+	 * BIOS_RLS is a write-only strobe; preserve the other SMI enables.
+	 */
+	if (ec_global_lock_release(ec_global_lock))
+		outl(inl(pmbase + SMI_EN) | BIOS_RLS, pmbase + SMI_EN);
 
 rearm:
 	/* The SWSMI timer is a one-shot; re-arm by toggling enable 1->0->1. */
