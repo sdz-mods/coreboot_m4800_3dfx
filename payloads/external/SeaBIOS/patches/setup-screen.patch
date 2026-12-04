@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..9d64a04b 100644
+index 1effd802..4b4568be 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -8,9 +8,12 @@
@@ -160,7 +160,7 @@ index 1effd802..9d64a04b 100644
  }
 
 
-@@ -681,6 +777,229 @@ get_keystroke(int msec)
+@@ -681,6 +777,231 @@ get_keystroke(int msec)
   ****************************************************************/
 
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -353,6 +353,8 @@ index 1effd802..9d64a04b 100644
 +    u8 month;
 +    u16 year;
 +    int selected;
++    u16 typed_value;
++    u8 typed_digits;
 +};
 +
 +struct setup_advanced_state {
@@ -390,7 +392,7 @@ index 1effd802..9d64a04b 100644
 
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,180 +1009,2963 @@ static const char menuchars[] = {
+@@ -690,180 +1011,3085 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
 
@@ -687,16 +689,12 @@ index 1effd802..9d64a04b 100644
 -            add_bev(pos->type, pos->data);
 -            break;
 -        }
--    }
 +static void
 +setup_help_popup(const char *title, const char *line1, const char *line2,
 +                 const char *line3, const char *action)
 +{
 +    int row;
-
--    // If nothing added a floppy/hd boot - add it manually.
--    add_bev(IPL_TYPE_FLOPPY, 0);
--    add_bev(IPL_TYPE_HARDDISK, 0);
++
 +    for (row = 8; row <= 17; row++)
 +        setup_puts_attr(row, 12,
 +                        "                                                        ",
@@ -732,21 +730,27 @@ index 1effd802..9d64a04b 100644
 +    for (i = 0; i < len; i++) {
 +        char ch[2] = { value[i], '\0' };
 +        setup_puts_attr(row, SETUP_VALUE_COL + 1 + i, ch, value_attr);
-+    }
+     }
 +    setup_puts_attr(row, SETUP_VALUE_COL + 1 + len, "]", value_attr);
- }
++}
 
+-    // If nothing added a floppy/hd boot - add it manually.
+-    add_bev(IPL_TYPE_FLOPPY, 0);
+-    add_bev(IPL_TYPE_HARDDISK, 0);
 +static u8
 +setup_bcd_to_bin(u8 val)
 +{
 +    return (val & 0x0f) + ((val >> 4) * 10);
-+}
+ }
+
++static void
++setup_write_datetime(const struct setup_datetime_state *dt);
 
 -/****************************************************************
 - * Boot code (int 18/19)
 - ****************************************************************/
 +static void
-+setup_write_datetime(const struct setup_datetime_state *dt);
++setup_normalize_datetime(struct setup_datetime_state *dt);
 
 -// Jump to a bootup entry point.
  static void
@@ -757,6 +761,7 @@ index 1effd802..9d64a04b 100644
 +    u8 status_b;
 +    u8 year;
 +
++    dt->typed_value = dt->typed_digits = 0;
 +    rtc_updating();
 +    status_b = rtc_read(CMOS_STATUS_B);
 +    dt->sec = rtc_read(CMOS_RTC_SECONDS);
@@ -790,6 +795,7 @@ index 1effd802..9d64a04b 100644
 +        dt->year = 2026;
 +        setup_write_datetime(dt);
 +    }
++    setup_normalize_datetime(dt);
 +}
 +
 +static u8
@@ -801,6 +807,9 @@ index 1effd802..9d64a04b 100644
 +static void
 +setup_write_datetime(const struct setup_datetime_state *dt)
 +{
++    struct setup_datetime_state safe = *dt;
++    setup_normalize_datetime(&safe);
++    dt = &safe;
 +    u8 status_b = rtc_read(CMOS_STATUS_B);
 +    u8 sec = dt->sec;
 +    u8 min = dt->min;
@@ -2228,38 +2237,140 @@ index 1effd802..9d64a04b 100644
 +    setup_footer("F1 Help  Tab Menu  ESC Reboot");
 +}
 +
++/* SeaBIOS snprintf ignores decimal field widths. Emit all digits ourselves
++ * so the old field/template cannot leave a trailing zero (5 becoming 50).
++ */
 +static void
-+setup_draw_datetime_row(u8 row, const char *name, int value, int selected,
-+                        int focus, int width)
++setup_datetime_digits(char *buf, unsigned value, int width)
++{
++    buf[width] = 0;
++    while (width) {
++        buf[--width] = '0' + value % 10;
++        value /= 10;
++    }
++}
++
++static void
++setup_draw_datetime_component(u8 row, u8 col, int value, int width,
++                              int index, const struct setup_datetime_state *dt,
++                              int focus)
 +{
 +    char buf[8];
-+    u8 value_attr = selected && focus == SETUP_FOCUS_PAGE
-+        ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL;
-+
-+    if (width == 4)
-+        snprintf(buf, sizeof(buf), "%04u", value);
-+    else
-+        snprintf(buf, sizeof(buf), "%02u", value);
-+    setup_draw_value_row(row, name, buf, SETUP_ATTR_NORMAL, value_attr);
++    if (index == dt->selected && dt->typed_digits) {
++        char typed[8];
++        snprintf(typed, sizeof(typed), "%u", dt->typed_value);
++        /* Keep typed leading zeroes, and blank the rest of the old value. */
++        int digits = dt->typed_digits;
++        memset(buf, ' ', width);
++        int i;
++        for (i = 0; i < digits; i++)
++            buf[i] = '0';
++        int len = strlen(typed);
++        memcpy(buf + digits - len, typed, len);
++        buf[width] = 0;
++    } else
++        setup_datetime_digits(buf, value, width);
++    setup_puts_attr(row, col, buf, index == dt->selected && focus == SETUP_FOCUS_PAGE
++                    ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +}
 +
 +static void
 +setup_draw_main_page(const struct setup_datetime_state *dt, int focus)
 +{
 +    setup_clear_page();
-+    setup_draw_datetime_row(6, "System Hour", dt->hour, dt->selected == 0,
-+                            focus, 2);
-+    setup_draw_datetime_row(7, "System Minute", dt->min, dt->selected == 1,
-+                            focus, 2);
-+    setup_draw_datetime_row(8, "System Second", dt->sec, dt->selected == 2,
-+                            focus, 2);
-+    setup_draw_datetime_row(10, "System Month", dt->month, dt->selected == 3,
-+                            focus, 2);
-+    setup_draw_datetime_row(11, "System Day", dt->day, dt->selected == 4,
-+                            focus, 2);
-+    setup_draw_datetime_row(12, "System Year", dt->year, dt->selected == 5,
-+                            focus, 4);
-+    setup_footer("F1 Help  Tab Menu  F10 Save Time  ESC Reboot  Left/Right Change");
++    setup_puts_attr(6, SETUP_LABEL_COL, "System Time", SETUP_ATTR_NORMAL);
++    setup_puts_attr(7, SETUP_LABEL_COL, "System Date (DD/MM/YYYY)", SETUP_ATTR_NORMAL);
++    setup_puts_attr(6, SETUP_VALUE_COL, "[00:00:00]", SETUP_ATTR_NORMAL);
++    setup_puts_attr(7, SETUP_VALUE_COL, "[00/00/0000]", SETUP_ATTR_NORMAL);
++    setup_draw_datetime_component(6, 34, dt->hour, 2, 0, dt, focus);
++    setup_draw_datetime_component(6, 37, dt->min, 2, 1, dt, focus);
++    setup_draw_datetime_component(6, 40, dt->sec, 2, 2, dt, focus);
++    setup_draw_datetime_component(7, 34, dt->day, 2, 3, dt, focus);
++    setup_draw_datetime_component(7, 37, dt->month, 2, 4, dt, focus);
++    setup_draw_datetime_component(7, 40, dt->year, 4, 5, dt, focus);
++    setup_footer("Tab Menu  Up/Down Field  Type Digits  Enter Next  F10 Save");
++}
++
++static int
++setup_month_days(int month, int year)
++{
++    static const u8 days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
++    if (month < 1 || month > 12)
++        return 31;
++    return days[month - 1] + (month == 2 && !(year % 4)
++                             && ((year % 100) || !(year % 400)));
++}
++
++static void
++setup_normalize_datetime(struct setup_datetime_state *dt)
++{
++    if (dt->year < 2000) dt->year = 2000;
++    if (dt->year > 2099) dt->year = 2099;
++    if (dt->month < 1) dt->month = 1;
++    if (dt->month > 12) dt->month = 12;
++    int max = setup_month_days(dt->month, dt->year);
++    if (dt->day < 1) dt->day = 1;
++    if (dt->day > max) dt->day = max;
++    if (dt->hour > 23) dt->hour = 23;
++    if (dt->min > 59) dt->min = 59;
++    if (dt->sec > 59) dt->sec = 59;
++}
++
++static void
++setup_datetime_limits(const struct setup_datetime_state *dt, int *min, int *max)
++{
++    *min = dt->selected < 3 ? 0 : dt->selected == 5 ? 2000 : 1;
++    *max = dt->selected == 0 ? 23 : dt->selected < 3 ? 59
++        : dt->selected == 3 ? setup_month_days(dt->month, dt->year)
++        : dt->selected == 4 ? 12 : 2099;
++}
++
++/* A partial typed year is display-only until valid. Never write incomplete
++ * input to the RTC; navigation may discard it without trapping the user.
++ */
++static int
++setup_datetime_commit(struct setup_datetime_state *dt)
++{
++    if (!dt->typed_digits)
++        return 0;
++    int min, max;
++    setup_datetime_limits(dt, &min, &max);
++    int value = dt->typed_value;
++    dt->typed_digits = dt->typed_value = 0;
++    if (value < min || value > max)
++        return -1;
++    switch (dt->selected) {
++    case 0: dt->hour = value; break;
++    case 1: dt->min = value; break;
++    case 2: dt->sec = value; break;
++    case 3: dt->day = value; break;
++    case 4: dt->month = value; break;
++    case 5: dt->year = value; break;
++    }
++    setup_normalize_datetime(dt);
++    return 0;
++}
++
++static int
++setup_datetime_digit(struct setup_datetime_state *dt, int digit)
++{
++    int width = dt->selected == 5 ? 4 : 2;
++    int count = dt->typed_digits < width ? dt->typed_digits : 0;
++    int value = (count ? dt->typed_value : 0) * 10 + digit;
++    count++;
++    int min, max;
++    setup_datetime_limits(dt, &min, &max);
++    int scale = 1, i;
++    for (i = count; i < width; i++) scale *= 10;
++    /* Accept a valid value or a prefix that can become one (e.g. 20xx).
++     * Reject 80 as a day, 60 as seconds, or 21xx as a year immediately.
++     */
++    if (!((value >= min && value <= max)
++          || (value * scale <= max && (value + 1) * scale - 1 >= min)))
++        return -1;
++    dt->typed_value = value;
++    dt->typed_digits = count;
++    return 0;
 +}
 +
 +static void
@@ -2519,13 +2630,7 @@ index 1effd802..9d64a04b 100644
 +    const char *action = "";
 +
 +    if (focus == SETUP_FOCUS_PAGE) {
-+        if (menu == SETUP_MENU_MAIN) {
-+            title = "Date and Time";
-+            line1 = "Adjusts the RTC value saved by the chipset.";
-+            line2 = "Values are applied immediately after save.";
-+            line3 = "";
-+            action = "Press F10 on this page to save the new time.";
-+        } else if (menu == SETUP_MENU_ADVANCED) {
++        if (menu == SETUP_MENU_ADVANCED) {
 +            if (adv->selected == 0) {
 +                title = "SATA Mode";
 +                line1 = "AHCI or IDE native are recommended for Windows 98,";
@@ -2813,15 +2918,23 @@ index 1effd802..9d64a04b 100644
 +            setup_reboot();
 +
 +        if (scan_code == SETUP_KEY_F1) {
-+            setup_show_current_help(menu, focus, &adv, &boot, &dt, &mxm, &save);
++            if (menu != SETUP_MENU_MAIN)
++                setup_show_current_help(menu, focus, &adv, &boot, &dt, &mxm, &save);
 +            continue;
 +        }
 +
 +        if (scan_code == SETUP_KEY_TAB) {
++            int invalid = menu == SETUP_MENU_MAIN && setup_datetime_commit(&dt);
++            /* Leave any Main-page component without changing its value.
++             * Once on the menu, Tab and Left/Right navigate as before.
++             */
++            if (!(menu == SETUP_MENU_MAIN && focus == SETUP_FOCUS_PAGE))
++                menu = menu == SETUP_MENU_COUNT - 1 ? 0 : menu + 1;
 +            focus = SETUP_FOCUS_MENU;
-+            menu = menu == SETUP_MENU_COUNT - 1 ? 0 : menu + 1;
 +            setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
 +            setup_clear_message();
++            if (invalid)
++                setup_message("Incomplete or invalid value discarded.");
 +            continue;
 +        }
 +
@@ -2844,46 +2957,56 @@ index 1effd802..9d64a04b 100644
 +        }
 +
 +        if (menu == SETUP_MENU_MAIN) {
-+            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
-+                if (scan_code == SETUP_KEY_UP && dt.selected == 0) {
-+                    focus = SETUP_FOCUS_MENU;
-+                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
-+                    continue;
++            int ascii = key & 0xff;
++            if (ascii >= '0' && ascii <= '9') {
++                int invalid = setup_datetime_digit(&dt, ascii - '0');
++                setup_draw_main_page(&dt, focus);
++                setup_clear_message();
++                if (invalid) {
++                    char msg[64];
++                    int min, max;
++                    setup_datetime_limits(&dt, &min, &max);
++                    snprintf(msg, sizeof(msg), "Value must be between %u and %u.", min, max);
++                    setup_message(msg);
 +                }
-+                if (scan_code == SETUP_KEY_UP)
-+                    dt.selected = dt.selected == 0 ? 5 : dt.selected - 1;
-+                else
-+                    dt.selected = dt.selected == 5 ? 0 : dt.selected + 1;
++                continue;
++            }
++            if (ascii == 8) { /* Backspace edits the new value, not the old RTC. */
++                if (dt.typed_digits) {
++                    dt.typed_value /= 10;
++                    dt.typed_digits--;
++                }
 +                setup_draw_main_page(&dt, focus);
 +                setup_clear_message();
 +                continue;
 +            }
-+            if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_RIGHT
-+                || scan_code == SETUP_KEY_MINUS || scan_code == SETUP_KEY_PLUS
++            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN
 +                || scan_code == SETUP_KEY_ENTER) {
-+                int increase = scan_code != SETUP_KEY_MINUS && scan_code != SETUP_KEY_LEFT;
-+                if (dt.selected == 0)
-+                    dt.hour = increase ? (dt.hour + 1) % 24 : (dt.hour == 0 ? 23 : dt.hour - 1);
-+                else if (dt.selected == 1)
-+                    dt.min = increase ? (dt.min + 1) % 60 : (dt.min == 0 ? 59 : dt.min - 1);
-+                else if (dt.selected == 2)
-+                    dt.sec = increase ? (dt.sec + 1) % 60 : (dt.sec == 0 ? 59 : dt.sec - 1);
-+                else if (dt.selected == 3)
-+                    dt.month = increase ? (dt.month == 12 ? 1 : dt.month + 1)
-+                                        : (dt.month <= 1 ? 12 : dt.month - 1);
-+                else if (dt.selected == 4)
-+                    dt.day = increase ? (dt.day == 31 ? 1 : dt.day + 1)
-+                                      : (dt.day <= 1 ? 31 : dt.day - 1);
-+                else if (dt.selected == 5)
-+                    dt.year = increase ? (dt.year < 2099 ? dt.year + 1 : dt.year)
-+                                       : (dt.year > 2000 ? dt.year - 1 : dt.year);
-+                setup_draw_main_page(&dt, focus);
++                int invalid = setup_datetime_commit(&dt);
++                if (scan_code == SETUP_KEY_UP && dt.selected == 0)
++                    focus = SETUP_FOCUS_MENU;
++                else if (scan_code == SETUP_KEY_UP)
++                    dt.selected--;
++                else
++                    dt.selected = dt.selected == 5 ? 0 : dt.selected + 1;
++                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                setup_clear_message();
++                if (invalid)
++                    setup_message("Incomplete or invalid value discarded.");
 +                continue;
 +            }
++            /* Date/time values are entered only with numeric keys.
++             * Left/Right still navigate tabs when the top menu has focus.
++             */
 +            if (scan_code == SETUP_KEY_F10) {
-+                setup_write_datetime(&dt);
++                int invalid = setup_datetime_commit(&dt);
++                if (!invalid) {
++                    setup_normalize_datetime(&dt);
++                    setup_write_datetime(&dt);
++                }
 +                setup_draw_main_page(&dt, focus);
-+                setup_message("Time and date saved.");
++                setup_message(invalid ? "Incomplete value; time and date not saved."
++                                      : "Time and date saved.");
 +            }
 +            continue;
 +        }
@@ -3496,7 +3619,7 @@ index 1effd802..9d64a04b 100644
      struct bregs br;
      memset(&br, 0, sizeof(br));
      br.flags = F_IF;
-@@ -871,7 +3973,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
+@@ -871,7 +4097,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
      // Set the magic number in ax and the boot drive in dl.
      br.dl = bootdrv;
      br.ax = 0xaa55;
@@ -3519,7 +3642,7 @@ index 1effd802..9d64a04b 100644
  }
 
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +4063,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +4187,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
