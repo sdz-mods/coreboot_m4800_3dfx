@@ -58,6 +58,7 @@
 #define RADIO_BT		2
 #define RADIO_OFF		0
 #define RADIO_ON		1
+#define RADIO_OFF_DEBOUNCE	3	/* three polls: >=32 ms between first and last */
 
 /* Per-radio enable options in CMOS (cmos.layout / SeaBIOS setup): byte 0x33,
    bit 7 = WLAN, bit 5 = WWAN, bit 4 = Bluetooth. */
@@ -157,6 +158,33 @@ static void smm_control_radio(u8 dev, u8 state)
 	}
 }
 
+/* Filter only RFkill assertion. One bad OFF sample must not drop the radios;
+ * accept ON immediately so recovery never waits for a debounce interval.
+ * Pass -1 on failed/skipped polls: separated OFF samples are not consecutive.
+ * Apply the same filtering to the initial state, before any radio command.
+ */
+static bool radio_switch_changed(int on)
+{
+	static unsigned int off_seen;
+	static int last_radio_sw = -1;
+
+	if (on < 0) {
+		off_seen = 0;
+		return false;
+	}
+
+	if (on)
+		off_seen = 0;
+	else if (off_seen < RADIO_OFF_DEBOUNCE)
+		off_seen++;
+
+	if ((!on && off_seen < RADIO_OFF_DEBOUNCE) || on == last_radio_sw)
+		return false;
+
+	last_radio_sw = on;
+	return true;
+}
+
 /*
  * SW-SMI-timer handler (armed at boot in mainboard.c). Two independent EC jobs
  * run on each ~16 ms tick: the wireless master switch (always) and the
@@ -165,7 +193,6 @@ static void smm_control_radio(u8 dev, u8 state)
 void mainboard_smi_swsmi_tmr(void)
 {
 	static unsigned int undock_seen;
-	static int last_radio_sw = -1;	/* -1 until the first successful read */
 	static int dock_gone;		/* set once undock has been handled */
 	const u16 pmbase = get_pmbase();
 	u8 v;
@@ -174,26 +201,31 @@ void mainboard_smi_swsmi_tmr(void)
 	   this timer and RETURN re-arms it. Do nothing so that management stands
 	   (re-arming here would race it and could let the timer fire on the
 	   borrowed 32-bit context). State is caught on a later tick. */
-	if (call32_smm_in_flight)
+	if (call32_smm_in_flight) {
+		radio_switch_changed(-1);
 		return;
+	}
 
-	if (!ec_global_lock || !ec_global_lock_try(ec_global_lock))
+	if (!ec_global_lock || !ec_global_lock_try(ec_global_lock)) {
+		radio_switch_changed(-1);
 		goto rearm;
+	}
 
 	/*
-	 * Wireless master switch. On a change drive the radios: off kills all;
+	 * Wireless master switch. After three consecutive OFF reads, kill all;
 	 * on restores each radio to its CMOS enable option. The physical switch
 	 * is thus a hard master over the per-radio options.
 	 */
 	if (ec_read(EC_RADIO_BYTE, &v) == 0) {
 		const int on = v & 1;
-		if (on != last_radio_sw) {
+		if (radio_switch_changed(on)) {
 			const u8 opt = on ? smm_cmos_read(CMOS_RADIO_BYTE) : 0;
 			smm_control_radio(RADIO_WLAN, (opt & CMOS_WLAN_BIT) ? RADIO_ON : RADIO_OFF);
 			smm_control_radio(RADIO_WWAN, (opt & CMOS_WWAN_BIT) ? RADIO_ON : RADIO_OFF);
 			smm_control_radio(RADIO_BT,   (opt & CMOS_BT_BIT)   ? RADIO_ON : RADIO_OFF);
-			last_radio_sw = on;
 		}
+	} else {
+		radio_switch_changed(-1);
 	}
 
 	/*
