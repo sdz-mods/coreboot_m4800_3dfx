@@ -66,16 +66,6 @@
 #define CMOS_WWAN_BIT		(1 << 5)
 #define CMOS_BT_BIT		(1 << 4)
 
-/*
- * Leave the EC completely alone for the first ~90 s after boot (5625 ticks
- * at 16 ms). Windows 98's boot-time EC handling is disrupted by the polling
- * (slow, choppy loading screen that never finishes); by the time the grace
- * period ends most systems have reached the desktop. Retain this workaround
- * during initial Global Lock testing; remove it only in a separate test.
- * Undocking within the first ~90 s is unguarded and can hang the bus.
- */
-#define DOCK_GRACE_TICKS	5625
-
 /* Set in the lynxpoint SMI handler while a SeaBIOS call32 transaction runs on
    the borrowed 32-bit context; touching the EC over LPC then can wedge it. */
 extern int call32_smm_in_flight;
@@ -104,7 +94,7 @@ int mainboard_smi_apmc(u8 command)
 	if (memcmp(facs->signature, "FACS", 4) || facs->length < sizeof(*facs))
 		return 0;
 	ec_global_lock = (void *)(address + offsetof(acpi_facs_t, global_lock));
-	printk(BIOS_INFO, "M4800 EC: FACS Global Lock at %p, 90s grace retained\n",
+	printk(BIOS_INFO, "M4800 EC: FACS Global Lock at %p, no startup delay\n",
 	       (void *)ec_global_lock);
 	return 0;
 }
@@ -174,16 +164,11 @@ static void smm_control_radio(u8 dev, u8 state)
  */
 void mainboard_smi_swsmi_tmr(void)
 {
-	static unsigned int undock_seen, grace;
-	static int last_radio_sw = -1;	/* -1 until the first post-grace read */
+	static unsigned int undock_seen;
+	static int last_radio_sw = -1;	/* -1 until the first successful read */
 	static int dock_gone;		/* set once undock has been handled */
 	const u16 pmbase = get_pmbase();
 	u8 v;
-
-	if (grace < DOCK_GRACE_TICKS) {
-		grace++;
-		goto rearm;
-	}
 
 	/* While a call32 transaction is in flight the ENTER handler has masked
 	   this timer and RETURN re-arms it. Do nothing so that management stands

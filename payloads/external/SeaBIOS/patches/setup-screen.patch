@@ -2578,7 +2578,7 @@ index 1effd802..79b114a0 100644
 +                title = "Undock/RFKILL SMM handler";
 +                line1 = "Runs the wireless kill switch, and when docked";
 +                line2 = "drops dock forwarding on undock so the LPC bus";
-+                line3 = "never hangs. Starts ~90 s after boot.";
++                line3 = "never hangs.";
 +                action = "Press F10 to save, then reboot.";
 +            } else if (adv->selected == 13) {
 +                title = "WLAN";
