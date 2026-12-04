@@ -155,7 +155,7 @@ Device (LPCB)
 			// LynxPoint-LP GPIO resources are defined in the
 			// SerialIO GPIO device and LynxPoint-H GPIO resources
 			// are defined here.
-			IO (Decode16, DEFAULT_GPIOBASE, DEFAULT_GPIOBASE, 0x1, 0x40)
+			IO (Decode16, DEFAULT_GPIOBASE, DEFAULT_GPIOBASE, 0x1, DEFAULT_GPIOSIZE)
 #endif
 		})
 
