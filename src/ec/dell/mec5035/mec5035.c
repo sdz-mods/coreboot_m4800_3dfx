@@ -3,6 +3,7 @@
 #include <acpi/acpigen.h>
 #include <arch/io.h>
 #include <console/console.h>
+#include <console/uart.h>
 #include <device/device.h>
 #include <device/pnp.h>
 #include <option.h>
@@ -245,6 +246,23 @@ static void dock_sio_program(void)
 	dock_sio_write(0x37, 0x00);
 	dock_sio_write(0x38, 0x00);
 	outb(0xaa, 0x4e);
+
+	/*
+	 * The dock UART is behind the ECE5048 bridge and may not have been
+	 * accessible when console_init() ran. Program its divisor and line
+	 * control after enabling the port and selecting its clock mode above.
+	 * Otherwise a cold boot can transmit using reset/retained settings,
+	 * while a warm boot appears to work thanks to the previous UART setup.
+	 * Leave non-console ports (and serial-disabled builds) alone.
+	 */
+	if (CONFIG(CONSOLE_SERIAL) && CONFIG(DRIVERS_UART_8250IO) &&
+	    !CONFIG(DRIVERS_UART_8250IO_SKIP_INIT) &&
+	    com >= 1 && com <= 4 && com - 1 == get_uart_for_console()) {
+		__uart_init();
+		printk(BIOS_INFO, "MEC5035: dock serial console initialized at 0x%lx (%u baud)\n",
+		       (unsigned long)uart_platform_base(get_uart_for_console()),
+		       get_uart_baudrate());
+	}
 }
 
 void mec5035_dock_enable(void)
