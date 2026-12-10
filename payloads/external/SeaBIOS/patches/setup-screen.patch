@@ -3136,7 +3136,7 @@ index 1effd802..80d05278 100644
 +                title = "Framebuffer Memory";
 +                line1 = "Selects 32 MB or 64 MB framebuffer on M4800.";
 +                line2 = "This value is stored on the MXM card.";
-+                line3 = "Do not use 64 MB with Windows 98.";
++                line3 = "64 MB on Windows 98 requires the vsa64fix.exe patch.";
 +                action = "Press F10 to apply, then reboot.";
 +            } else {
 +                title = mxm->m4800 ? "VSA NT Blank Fix" : "Avenger Blank Fix";
