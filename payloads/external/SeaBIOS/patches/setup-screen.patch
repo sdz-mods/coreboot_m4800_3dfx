@@ -3140,9 +3140,9 @@ index 1effd802..80d05278 100644
 +                action = "Press F10 to apply, then reboot.";
 +            } else {
 +                title = mxm->m4800 ? "VSA NT Blank Fix" : "Avenger Blank Fix";
-+                line1 = mxm->m4800 ? "Needed for NT OSes: VSA driver shifts the image"
++                line1 = mxm->m4800 ? "Compensates for the NT driver's image shift."
 +                                   : "Required for Avenger and always enabled.";
-+                line2 = mxm->m4800 ? "right by 4 pixels; onboard FPGA compensates."
++                line2 = mxm->m4800 ? "Not needed with a VSA100-dvi-shiftfix driver patch."
 +                                   : "This value is not user-selectable.";
 +                line3 = mxm->m4800 ? "This value is stored on the MXM card." : "";
 +                action = mxm->m4800 ? "Press F10 to apply to the card." : "";
