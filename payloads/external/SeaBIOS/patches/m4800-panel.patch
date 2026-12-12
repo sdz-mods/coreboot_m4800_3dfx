@@ -34,10 +34,10 @@ index 538b316d..98a3320c 100644
      display_uuid();
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..18022c3a
+index 00000000..7325df95
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,529 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -299,24 +299,33 @@ index 00000000..18022c3a
 +#define CSC_MODE 0x28
 +#define CSC_WORDS 12
 +
-+u16 SavedWhiteBalance VARFSEG;
++u16 SavedPanelColor VARFSEG;
 +struct panel_color_state {
 +    u32 plane;
 +    u32 original[CSC_WORDS];
 +    u32 mode;
-+    u16 balance;
++    u16 color;
 +    u8 pipe;
 +};
 +struct panel_color_state PanelColor VARLOW;
 +
 +u16
-+m4800_panel_read_balance(void)
++m4800_panel_read_color(void)
 +{
 +    u8 rg = rtc_read(PANEL_COLOR_RG), blue = rtc_read(PANEL_COLOR_B);
 +    if ((blue >> 4) != PANEL_COLOR_TAG || (blue & 15) > PANEL_COLOR_MAX ||
 +        (rg >> 4) > PANEL_COLOR_MAX || (rg & 15) > PANEL_COLOR_MAX)
 +        return 0;
-+    return rg | ((blue & 15) << 8);
++    u16 color = rg | ((blue & 15) << 8);
++    u8 value = rtc_read(PANEL_CONTRAST_CMOS);
++    if ((value & 0xf0) == PANEL_CONTRAST_TAG &&
++        (value ^ rtc_read(PANEL_CONTRAST_CHECK)) == 0xff) {
++        u16 combined = color | ((value & 15) << 12);
++        int step = panel_contrast_step(combined);
++        if (step >= -PANEL_CONTRAST_LIMIT && step <= PANEL_CONTRAST_LIMIT)
++            return combined;
++    }
++    return color;
 +}
 +
 +static u32
@@ -331,24 +340,43 @@ index 00000000..18022c3a
 +}
 +
 +static u32
-+gain_coefficient(u8 reduction)
++gain_coefficient(unsigned gain, unsigned contrast)
 +{
-+    if (!reduction)
-+        return 0x7800; // Haswell representation of exactly 1.0.
-+    // 0.50..0.95 use exponent zero and a nine-bit mantissa at bits 11:3.
-+    return ((panel_color_percent(reduction) * 512 + 50) / 100) << 3;
++    // gain * contrast is the slope in units of 1/10000. Haswell stores
++    // a normalized mantissa in bits 11:3; use the exponent for each range.
++    unsigned slope = gain * contrast;
++    unsigned exponent = 0, scale = 512;
++    if (slope >= 10000) {
++        exponent = 7; // 1.0 .. <2.0
++        scale = 256;
++    } else if (slope < 5000) {
++        exponent = 1; // 0.25 .. <0.5
++        scale = 1024;
++    }
++    unsigned mantissa = (slope * scale + 5000) / 10000;
++    return (exponent << 12) | (mantissa << 3);
 +}
 +
 +static u32
-+color_word(u16 balance, int i)
++color_word(u16 color, int i)
 +{
-+    if (i == 0)
-+        return gain_coefficient(balance & 15) << 16;
-+    if (i == 2)
-+        return gain_coefficient((balance >> 4) & 15);
-+    if (i == 5)
-+        return gain_coefficient((balance >> 8) & 15) << 16;
-+    return 0;
++    int step = panel_contrast_step(color);
++    // Subtract half scale before the matrix, then add half the channel
++    // gain afterwards. Thus mid-gray retains the chosen white balance.
++    if (i >= 6 && i < 9)
++        return step ? 0x1800 : 0; // -0.5 in signed Q1.12
++    int channel;
++    if (i >= 9)
++        channel = i - 9;
++    else if (i == 0 || i == 2 || i == 5)
++        channel = i / 2;
++    else
++        return 0;
++    unsigned gain = panel_color_percent((color >> (4 * channel)) & 15);
++    if (i >= 9)
++        return step ? (2048 * gain + 50) / 100 : 0;
++    u32 coefficient = gain_coefficient(gain, panel_contrast_percent(step));
++    return i == 2 ? coefficient : coefficient << 16;
 +}
 +
 +static int
@@ -404,10 +432,10 @@ index 00000000..18022c3a
 +    u32 control = panel_read(port, plane);
 +    if (!(control & PIPE_CSC_ENABLE) || panel_read(port, base + CSC_MODE) != mode)
 +        return;
-+    u16 balance = GET_LOW(PanelColor.balance);
++    u16 color = GET_LOW(PanelColor.color);
 +    int i;
 +    for (i = 0; i < CSC_WORDS; i++)
-+        if (panel_read(port, base + color_offset(i)) != color_word(balance, i))
++        if (panel_read(port, base + color_offset(i)) != color_word(color, i))
 +            return;
 +    color_enable(port, pipe, plane, control & ~PIPE_CSC_ENABLE);
 +    for (i = 0; i < CSC_WORDS; i++)
@@ -416,7 +444,7 @@ index 00000000..18022c3a
 +}
 +
 +static void
-+color_apply(u16 port, u16 balance)
++color_apply(u16 port, u16 color)
 +{
 +    int pipe = color_pipe(port);
 +    if (pipe < 0)
@@ -430,12 +458,12 @@ index 00000000..18022c3a
 +    u32 base = CSC_BASE(pipe), mode = panel_read(port, base + CSC_MODE);
 +    SET_LOW(PanelColor.mode, mode);
 +    SET_LOW(PanelColor.pipe, pipe);
-+    SET_LOW(PanelColor.balance, balance);
++    SET_LOW(PanelColor.color, color);
 +    int i;
 +    for (i = 0; i < CSC_WORDS; i++) {
 +        u32 reg = base + color_offset(i);
 +        SET_LOW(PanelColor.original[i], panel_read(port, reg));
-+        panel_write(port, reg, color_word(balance, i));
++        panel_write(port, reg, color_word(color, i));
 +    }
 +    panel_write(port, base + CSC_MODE, mode);
 +    color_enable(port, pipe, plane, ctl | PIPE_CSC_ENABLE);
@@ -443,17 +471,17 @@ index 00000000..18022c3a
 +}
 +
 +static void
-+panel_color_update(u16 balance)
++panel_color_update(u16 color)
 +{
-+    if (!balance && !GET_LOW(PanelColor.plane))
++    if (!color && !GET_LOW(PanelColor.plane))
 +        return;
 +    u16 port = panel_io_port();
 +    if (!port)
 +        return;
 +    u32 index = inl(port);
 +    color_release(port);
-+    if (balance)
-+        color_apply(port, balance);
++    if (color)
++        color_apply(port, color);
 +    outl(index, port);
 +}
 +
@@ -466,18 +494,18 @@ index 00000000..18022c3a
 +void VISIBLE16
 +m4800_color_after_mode(void)
 +{
-+    panel_color_update(GET_GLOBAL(SavedWhiteBalance));
++    panel_color_update(GET_GLOBAL(SavedPanelColor));
 +}
 +
 +void
-+m4800_panel_preview_balance(u16 balance)
++m4800_panel_preview_color(u16 color)
 +{
 +    if (!CONFIG_COREBOOT || !CBpart || strcmp(CBpart, "Precision M4800 Intel HD"))
 +        return;
 +    // Setup runs before the BIOS segment is write-protected. Later mode
 +    // sets through an already installed hook should use the newly saved gains.
-+    SavedWhiteBalance = balance;
-+    panel_color_update(balance);
++    SavedPanelColor = color;
++    panel_color_update(color);
 +}
 +
 +// The VBIOS has returned, with interrupts disabled by the entry stub. Use
@@ -529,22 +557,22 @@ index 00000000..18022c3a
 +    u8 policy = m4800_panel_read_policy();
 +    struct segoff_s old = GET_IVT(0x10);
 +    u32 handler = ((u32)old.seg << 4) + old.offset;
-+    u16 balance = m4800_panel_read_balance();
-+    if ((!policy && !balance) || handler < 0xc0000 || handler >= 0xd0000)
++    u16 color = m4800_panel_read_color();
++    if ((!policy && !color) || handler < 0xc0000 || handler >= 0xd0000)
 +        return;
 +    SavedPanelPolicy = policy;
-+    SavedWhiteBalance = balance;
++    SavedPanelColor = color;
 +    M4800OriginalInt10 = old;
 +    SET_IVT(0x10, FUNC16(entry_m4800_panel));
 +    panel_apply_saved(1);
-+    panel_color_update(balance);
++    panel_color_update(color);
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..3a89fe81
+index 00000000..931fefb2
 --- /dev/null
 +++ b/src/m4800-panel.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,62 @@
 +#ifndef __M4800_PANEL_H
 +#define __M4800_PANEL_H
 +#include "types.h"
@@ -575,8 +603,25 @@ index 00000000..3a89fe81
 +    return 100 - 5 * reduction;
 +}
 +
-+u16 m4800_panel_read_balance(void);
-+void m4800_panel_preview_balance(u16 balance);
++// Signed contrast steps of 5 percentage points, packed above the RGB nibbles.
++#define PANEL_CONTRAST_LIMIT 6
++#define PANEL_CONTRAST_CMOS 97
++#define PANEL_CONTRAST_CHECK 98
++#define PANEL_CONTRAST_TAG 0xa0
++
++static inline int panel_contrast_step(u16 color)
++{
++    int nibble = color >> 12;
++    return nibble < 8 ? nibble : nibble - 16;
++}
++
++static inline unsigned panel_contrast_percent(int step)
++{
++    return 100 + 5 * step;
++}
++
++u16 m4800_panel_read_color(void);
++void m4800_panel_preview_color(u16 color);
 +
 +enum panel_filter { FILTER_DEFAULT, FILTER_MEDIUM, FILTER_SHARP, FILTER_SOFT };
 +enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER, SIZE_INTEGER_DOS43 };

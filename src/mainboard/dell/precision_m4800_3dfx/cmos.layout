@@ -57,7 +57,8 @@
 #                                              expect stale values
 # 60 (96)            firmware scratch          clock-cap attempt counter
 #                                              (cpu/intel/haswell/bootblock.c)
-# 61-7a (97-122)     FREE, outside checksum    scratch space
+# 61-62 (97-98)      SeaBIOS Intel LCD tagged contrast and complementary byte
+# 63-7a (99-122)     FREE, outside checksum    scratch space
 # 7b-7c (123-124)    coreboot                  option table checksum
 #
 # Rules:
