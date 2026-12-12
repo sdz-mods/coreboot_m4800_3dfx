@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..80d05278 100644
+index 1effd802..76ca00fd 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -8,9 +8,12 @@
@@ -21,12 +21,12 @@ index 1effd802..80d05278 100644
  #include "tcgbios.h" // tpm_*
 +#include "x86.h" // inb, outb
 +#include "std/acpi.h" // FADT, FACS Global Lock
-
+ 
  /****************************************************************
   * Helper search functions
 @@ -456,11 +461,83 @@ static int BootRetryTime;
  static int CheckFloppySig = 1;
-
+ 
  #define DEFAULT_PRIO           9999
 +#define SETUP_CMOS_BOOT_ORDER	52
 +#define SETUP_CMOS_USB_FIXED_DISK	51
@@ -37,7 +37,7 @@ index 1effd802..80d05278 100644
 +#define SETUP_CMOS_SD_FIXED_DISK	72	/* bit 7 */
 +#define SETUP_SD_FIXED_AUTO	0
 +#define SETUP_SD_FIXED_ALL	1
-
+ 
  static int DefaultFloppyPrio = 101;
  static int DefaultCDPrio     = 102;
  static int DefaultHDPrio     = 103;
@@ -106,7 +106,7 @@ index 1effd802..80d05278 100644
 +
 +    return mode;
 +}
-
+ 
  void
  boot_init(void)
 @@ -487,6 +564,8 @@ boot_init(void)
@@ -116,12 +116,12 @@ index 1effd802..80d05278 100644
 +    } else {
 +        boot_setup_default_order();
      }
-
+ 
      BootRetryTime = romfile_loadint("etc/boot-fail-wait", 60*1000);
 @@ -521,6 +600,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
  #define IPL_TYPE_BCV         0x81
  #define IPL_TYPE_HALT        0xf0
-
+ 
 +static int
 +drive_is_usb(struct drive_s *drive)
 +{
@@ -151,7 +151,7 @@ index 1effd802..80d05278 100644
 +    bootentry_add(IPL_TYPE_HARDDISK, defPrio(prio, defaultprio)
                    , (u32)drive, desc);
  }
-
+ 
 @@ -618,7 +715,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_cbfs(void *data, const char *desc, int prio)
@@ -159,41 +159,13 @@ index 1effd802..80d05278 100644
 -    bootentry_add(IPL_TYPE_CBFS, defPrio(prio, DEFAULT_PRIO), (u32)data, desc);
 +    bootentry_add(IPL_TYPE_CBFS, defPrio(prio, DefaultCBFSPrio), (u32)data, desc);
  }
-
-
-@@ -681,6 +778,231 @@ get_keystroke(int msec)
+ 
+ 
+@@ -681,6 +778,146 @@ get_keystroke(int msec)
   ****************************************************************/
-
+ 
  #define DEFAULT_BOOTMENU_WAIT 2500
 +#define SETUP_MENU_KEY 0x53
-+#define SETUP_3DFX_RESET_KEY	'R'
-+#define SETUP_3DFX_RESET_KEY_LOWER	'r'
-+#define SETUP_3DFX_CMD_PREFIX	0x7f
-+#define SETUP_3DFX_CMD_SCALER_FULLSCREEN	0x10
-+#define SETUP_3DFX_CMD_SCALER_DOS_ASPECT	0x11
-+/* XIO register indices (host write = [index, value]; index MUST be < 0x80). */
-+#define SETUP_REG_BACKLIGHT	0x00
-+#define SETUP_REG_VCORE		0x01
-+#define SETUP_REG_FBSIZE	0x02
-+#define SETUP_REG_VSA_BLANK_FIX	0x03
-+#define SETUP_REG_DOS43		0x10
-+#define SETUP_REG_SHARPNESS	0x11
-+#define SETUP_REG_CONTRAST	0x12
-+#define SETUP_REG_PEAKING	0x13
-+#define SETUP_REG_RGB_R		0x14
-+#define SETUP_REG_RGB_G		0x15
-+#define SETUP_REG_RGB_B		0x16
-+#define SETUP_REG_FILTER_FAMILY	0x17
-+#define SETUP_REG_FILTER_P1	0x18
-+#define SETUP_REG_FILTER_P2	0x19
-+/* scale-up FIR families (must match MSP fir_gen.h) */
-+#define SETUP_FIR_FAM_MITCHELL	0
-+#define SETUP_FIR_FAM_KEYS	1
-+#define SETUP_FIR_FAM_GAUSS	2
-+#define SETUP_FIR_FAM_LANCZOS	3
-+#define SETUP_FIR_FAM_COUNT	4
-+/* read block size: 20 base + family + p1[4] + p2[4] */
-+#define SETUP_READ_BYTES	29
 +#define SETUP_CMOS_SATA_MODE	52
 +#define SETUP_CMOS_HDA_DISABLE	52
 +#define SETUP_CMOS_TURBO_DISABLE	52
@@ -244,7 +216,7 @@ index 1effd802..80d05278 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-3DFX-0.7"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.1"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -268,10 +240,8 @@ index 1effd802..80d05278 100644
 +#define SETUP_MENU_MAIN		1
 +#define SETUP_MENU_ADVANCED	2
 +#define SETUP_MENU_BOOT		3
-+#define SETUP_MENU_3DFX		4
-+#define SETUP_MENU_PANEL	5
-+#define SETUP_MENU_SAVE_EXIT	6
-+#define SETUP_MENU_COUNT	7
++#define SETUP_MENU_SAVE_EXIT	4
++#define SETUP_MENU_COUNT	5
 +
 +#define SETUP_FOCUS_MENU	0
 +#define SETUP_FOCUS_PAGE	1
@@ -290,61 +260,6 @@ index 1effd802..80d05278 100644
 +#define SETUP_KEY_F10		0x44
 +#define SETUP_KEY_PGUP		0x49
 +#define SETUP_KEY_PGDN		0x51
-+
-+#define MXM_XIO2001_VENDOR	0x104c
-+#define MXM_XIO2001_DEVICE	0x8240
-+#define MXM_SSVID_3DFX		0x4444
-+#define MXM_PROTO_VERSION	2
-+#define MXM_GPIO_DIR		0xb4
-+#define MXM_GPIO_DATA		0xb6
-+#define MXM_GPIO_00		0x1c
-+#define MXM_GPIO_01		0x1d
-+#define MXM_GPIO_10		0x1e
-+#define MXM_GPIO_11		0x1f
-+
-+#define TDFX_VENDOR_ID		0x121a
-+#define TDFX_DEV_NAPALM		0x0009
-+#define TDFX_DEV_NAPALM2	0x000b
-+#define VSA_ROM_OFFSET		0x00a00000
-+#define VSA_ROM_SIZE		0x00010000
-+#define VSA_MISC_INIT0		0x10
-+#define VSA_MISC_INIT1		0x14
-+
-+struct setup_3dfx_state {
-+    int present;
-+    int m4800;
-+    u16 bdf;
-+    u16 ssid;
-+    const char *model;
-+    const char *display;
-+    const char *revision;
-+    u8 brightness;
-+    u8 vcore_code;
-+    u8 fb64;
-+    u8 vsa_blank_fix_en;
-+    /* scaler image settings (v2 protocol) */
-+    u8 dos43;
-+    u8 contrast;
-+    u8 peaking;
-+    u8 rgb_r;
-+    u8 rgb_g;
-+    u8 rgb_b;
-+    /* scale-up FIR filter: active family + per-family params (see fir_gen.h) */
-+    u8 filter_family;
-+    u8 filter_p1[SETUP_FIR_FAM_COUNT];
-+    u8 filter_p2[SETUP_FIR_FAM_COUNT];
-+    /* live telemetry / scaler status */
-+    u8 gpu_temp;
-+    u8 smc_temp;
-+    u8 fan_speed;
-+    u8 scaler_link;
-+    u8 scaler_lock;
-+    u16 in_width;
-+    u16 in_height;
-+    u8 raw[SETUP_READ_BYTES];
-+    int selected;        /* cursor on the 3dfx (card) page */
-+    int panel_selected;  /* cursor on the Panel (scaler) page */
-+};
 +
 +struct setup_datetime_state {
 +    u8 sec;
@@ -390,13 +305,13 @@ index 1effd802..80d05278 100644
 +struct setup_save_exit_state {
 +    int selected;
 +};
-
+ 
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,180 +1012,3452 @@ static const char menuchars[] = {
+@@ -690,187 +927,2509 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
-
+ 
 -// Show IPL option menu.
 -void
 -interactive_bootmenu(void)
@@ -422,7 +337,7 @@ index 1effd802..80d05278 100644
 +            SetupDisplayed[row][col] = 0xffff;
 +        }
 +}
-
+ 
 -    // skip menu if only one boot device and no TPM
 -    if (show_boot_menu == 2 && !tpm_can_show_menu()
 -        && !hlist_empty(&BootList) && !BootList.first->next) {
@@ -442,14 +357,14 @@ index 1effd802..80d05278 100644
 +    br.dl = col;
 +    call16_int(0x10, &br);
 +}
-
+ 
 -    while (get_keystroke(0) >= 0)
 -        ;
 +static void
 +setup_hide_cursor(void)
 +{
 +    struct bregs br;
-
+ 
 -    char *bootmsg = romfile_loadfile("etc/boot-menu-message", NULL);
 -    int menukey = romfile_loadint("etc/boot-menu-key", 1);
 -    printf("%s", bootmsg ?: "\nPress ESC for boot menu.\n\n");
@@ -461,7 +376,7 @@ index 1effd802..80d05278 100644
 +    br.cl = 0x00;
 +    call16_int(0x10, &br);
 +}
-
+ 
 -    u32 menutime = romfile_loadint("etc/boot-menu-wait", DEFAULT_BOOTMENU_WAIT);
 -    enable_bootsplash();
 -    int scan_code = get_keystroke(menutime);
@@ -477,7 +392,7 @@ index 1effd802..80d05278 100644
 +        col++;
 +    }
 +}
-
+ 
 -    while (get_keystroke(0) >= 0)
 -        ;
 +static void
@@ -488,7 +403,7 @@ index 1effd802..80d05278 100644
 +    while (*str && col < 79)
 +        SetupScreen[row][col++] = ((u16)attr << 8) | (u8)*str++;
 +}
-
+ 
 -    printf("Select boot device:\n\n");
 -    wait_threads();
 +static void
@@ -497,7 +412,7 @@ index 1effd802..80d05278 100644
 +    if (row < 25 && col < 80)
 +        SetupScreen[row][col] = ((u16)attr << 8) | ch;
 +}
-
+ 
 -    // Show menu items
 -    int maxmenu = 0;
 -    struct bootentry_s *pos, *boot = NULL;
@@ -541,7 +456,7 @@ index 1effd802..80d05278 100644
 -        printf("\nt. TPM Configuration\n");
      }
 +}
-
+ 
 -    // Get key press.  If the menu key is ESC, do not restart boot unless
 -    // 1.5 seconds have passed.  Otherwise users (trained by years of
 -    // repeatedly hitting keys to enter the BIOS) will end up hitting ESC
@@ -557,7 +472,7 @@ index 1effd802..80d05278 100644
 +setup_draw_hline(u8 row, u8 col, u8 width, u8 attr)
 +{
 +    u8 i;
-
+ 
 -        scan_code = keystroke >> 8;
 -        int key_ascii = keystroke & 0xff;
 -        if (tpm_can_show_menu() && key_ascii == 't') {
@@ -572,7 +487,7 @@ index 1effd802..80d05278 100644
 +    for (i = 0; i < width; i++)
 +        setup_put_char_attr(row, col + i, SETUP_BOX_H, attr);
 +}
-
+ 
 -        maxmenu = 0;
 -        hlist_for_each_entry(pos, &BootList, node) {
 -            if (maxmenu >= ARRAY_SIZE(menuchars))
@@ -599,7 +514,7 @@ index 1effd802..80d05278 100644
 +        setup_put_char_attr(row, right, SETUP_BOX_V, attr);
      }
 -    printf("\n");
-
+ 
 -    // Find entry and make top priority.
 -    hlist_del(&boot->node);
 -    boot->priority = 0;
@@ -608,7 +523,7 @@ index 1effd802..80d05278 100644
 +    setup_draw_hline(bottom, left + 1, right - left - 1, attr);
 +    setup_put_char_attr(bottom, right, SETUP_BOX_BR, attr);
  }
-
+ 
 -// BEV (Boot Execution Vector) list
 -struct bev_s {
 -    int type;
@@ -626,7 +541,7 @@ index 1effd802..80d05278 100644
 +    setup_put_char_attr(row, 1, SETUP_BOX_V, attr);
 +    setup_put_char_attr(row, 78, SETUP_BOX_V, attr);
 +}
-
+ 
  static void
 -add_bev(int type, u32 vector)
 +setup_clear_message(void)
@@ -642,7 +557,7 @@ index 1effd802..80d05278 100644
 -    bev->vector = vector;
 +    setup_draw_frame_row(22, SETUP_ATTR_NORMAL);
  }
-
+ 
 -// Prepare for boot - show menu and run bcvs.
 -void
 -bcv_prepboot(void)
@@ -654,7 +569,7 @@ index 1effd802..80d05278 100644
 +    setup_clear_message();
 +    setup_puts_attr(22, 2, msg, SETUP_ATTR_STATUS);
 +}
-
+ 
 -    int haltprio = find_prio("HALT");
 -    if (haltprio >= 0)
 -        bootentry_add(IPL_TYPE_HALT, haltprio, 0, "HALT");
@@ -666,7 +581,7 @@ index 1effd802..80d05278 100644
 +                    SETUP_ATTR_STATUS);
 +    setup_puts_attr(24, 2, msg, SETUP_ATTR_STATUS);
 +}
-
+ 
 -    // Map drives and populate BEV list
 -    struct bootentry_s *pos;
 -    hlist_for_each_entry(pos, &BootList, node) {
@@ -736,7 +651,7 @@ index 1effd802..80d05278 100644
      }
 +    setup_puts_attr(row, SETUP_VALUE_COL + 1 + len, "]", value_attr);
 +}
-
+ 
 -    // If nothing added a floppy/hd boot - add it manually.
 -    add_bev(IPL_TYPE_FLOPPY, 0);
 -    add_bev(IPL_TYPE_HARDDISK, 0);
@@ -745,22 +660,29 @@ index 1effd802..80d05278 100644
 +{
 +    return (val & 0x0f) + ((val >> 4) * 10);
  }
-
+ 
 +static void
 +setup_write_datetime(const struct setup_datetime_state *dt);
-
+ 
 -/****************************************************************
 - * Boot code (int 18/19)
 - ****************************************************************/
 +static void
 +setup_normalize_datetime(struct setup_datetime_state *dt);
-
+ 
 -// Jump to a bootup entry point.
  static void
 -call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
 +setup_read_datetime(struct setup_datetime_state *dt)
  {
 -    dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
+-    struct bregs br;
+-    memset(&br, 0, sizeof(br));
+-    br.flags = F_IF;
+-    br.code = bootsegip;
+-    // Set the magic number in ax and the boot drive in dl.
+-    br.dl = bootdrv;
+-    br.ax = 0xaa55;
 +    u8 status_b;
 +    u8 year;
 +
@@ -1459,591 +1381,36 @@ index 1effd802..80d05278 100644
 +    }
 +}
 +
-+static int
-+setup_3dfx_find_bridge(u16 *bdf_out)
-+{
-+    int bus;
-+
-+    for (bus = 0; bus < 256; bus++) {
-+        int bdf;
-+        foreachbdf(bdf, bus) {
-+            if (pci_config_readw(bdf, 0x00) == MXM_XIO2001_VENDOR
-+                && pci_config_readw(bdf, 0x02) == MXM_XIO2001_DEVICE) {
-+                *bdf_out = bdf;
-+                return 0;
-+            }
-+        }
-+    }
-+
-+    return -1;
-+}
++/* The mobile Haswell graphics function is integrated into the CPU. */
++#define M4800_HD4600_ID 0x04168086
++#define HASWELL_GGC     0x50
 +
 +static void
-+setup_3dfx_decode_card(struct setup_3dfx_state *mxm)
++setup_intel_vbios_version(char *value, int len)
 +{
-+    mxm->present = 0;
-+    mxm->m4800 = 0;
-+    mxm->model = "No supported card detected";
-+    mxm->display = "Unknown";
-+    mxm->revision = "Unknown";
-+
-+    switch (mxm->ssid) {
-+    case 0x0100:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A00";
-+        break;
-+    case 0x0101:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A01";
-+        break;
-+    case 0x0102:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A02";
-+        break;
-+    case 0x0200:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A00";
-+        break;
-+    case 0x0201:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A01";
-+        break;
-+    case 0x0202:
-+        mxm->present = 1;
-+        mxm->m4800 = 1;
-+        mxm->model = "M4800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A02";
-+        break;
-+    case 0x0300:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A00";
-+        break;
-+    case 0x0301:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A01";
-+        break;
-+    case 0x0302:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "LVDS";
-+        mxm->revision = "A02";
-+        break;
-+    case 0x0400:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A00";
-+        break;
-+    case 0x0401:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A01";
-+        break;
-+    case 0x0402:
-+        mxm->present = 1;
-+        mxm->model = "M3800";
-+        mxm->display = "eDP";
-+        mxm->revision = "A02";
-+        break;
-+    }
-+}
-+
-+static void
-+setup_3dfx_defaults(struct setup_3dfx_state *mxm)
-+{
-+    mxm->vcore_code = 1;
-+    mxm->fb64 = 0;
-+    mxm->vsa_blank_fix_en = 0;
-+}
-+
-+/* ---- scale-up FIR filter UI metadata (mirrors the apps' fir_ui.h) ---- */
-+static const char *const setup_fir_family_name[SETUP_FIR_FAM_COUNT] = {
-+    "Mitchell-Netravali", "Keys cubic", "Gaussian", "Lanczos-2"
-+};
-+
-+static int
-+setup_fir_p1_max(int fam)
-+{
-+    if (fam == SETUP_FIR_FAM_GAUSS)
-+        return 24;
-+    if (fam == SETUP_FIR_FAM_LANCZOS)
-+        return 0;
-+    return 20;                 /* Mitchell B, Keys a */
-+}
-+
-+static int
-+setup_fir_p2_max(int fam)
-+{
-+    return fam == SETUP_FIR_FAM_MITCHELL ? 20 : 0;
-+}
-+
-+static const char *
-+setup_fir_p1_label(int fam)
-+{
-+    if (fam == SETUP_FIR_FAM_KEYS)
-+        return "a";
-+    if (fam == SETUP_FIR_FAM_GAUSS)
-+        return "Sigma";
-+    return "B";
-+}
-+
-+static int
-+setup_fir_clamp(int v, int max)
-+{
-+    if (v < 0)
-+        return 0;
-+    return v > max ? max : v;
-+}
-+
-+/* step index -> parameter value in integer hundredths */
-+static int
-+setup_fir_p1_x100(int fam, int idx)
-+{
-+    if (fam == SETUP_FIR_FAM_KEYS)
-+        return -100 + idx * 5;    /* -1.00..0.00 */
-+    if (fam == SETUP_FIR_FAM_GAUSS)
-+        return 30 + idx * 5;      /* 0.30..1.50 */
-+    return idx * 5;               /* Mitchell B 0.00..1.00 */
-+}
-+
-+/* format e.g. -0.45 into buf (needs 7 bytes); ranges are -1.00..+1.50 */
-+static void
-+setup_fir_fmt(int v100, char *buf)
-+{
-+    int a = v100 < 0 ? -v100 : v100;
-+    char *p = buf;
-+
-+    if (v100 < 0)
-+        *p++ = '-';
-+    *p++ = '0' + a / 100;
-+    *p++ = '.';
-+    *p++ = '0' + (a % 100) / 10;
-+    *p++ = '0' + a % 10;
-+    *p = '\0';
-+}
-+
-+/* Panel/scaler defaults (match the MSP + RTD firmware). */
-+static void
-+setup_panel_defaults(struct setup_3dfx_state *mxm)
-+{
-+    static const u8 def_p1[SETUP_FIR_FAM_COUNT] = { 8, 11, 4, 0 };
-+    static const u8 def_p2[SETUP_FIR_FAM_COUNT] = { 11, 0, 0, 0 };
-+    int f;
-+
-+    mxm->brightness = 100;
-+    mxm->dos43 = 1;
-+    mxm->contrast = 40;
-+    mxm->peaking = 0;
-+    mxm->rgb_r = 50;
-+    mxm->rgb_g = 50;
-+    mxm->rgb_b = 50;
-+    mxm->filter_family = SETUP_FIR_FAM_MITCHELL;
-+    for (f = 0; f < SETUP_FIR_FAM_COUNT; f++) {
-+        mxm->filter_p1[f] = def_p1[f];
-+        mxm->filter_p2[f] = def_p2[f];
-+    }
-+}
-+
-+static void
-+setup_3dfx_init(struct setup_3dfx_state *mxm)
-+{
-+    memset(mxm, 0, sizeof(*mxm));
-+    mxm->model = "No supported card detected";
-+    mxm->display = "Unknown";
-+    mxm->revision = "Unknown";
-+    setup_3dfx_defaults(mxm);
-+    setup_panel_defaults(mxm);
-+
-+    if (setup_3dfx_find_bridge(&mxm->bdf))
++    static const char marker[] = "Intel(R) HSW VBIOS ";
++    int size;
++    char *rom = romfile_loadfile("pci8086,0416.rom", &size);
++    strtcpy(value, "Unknown", len);
++    if (!rom)
 +        return;
 +
-+    pci_config_writeb(mxm->bdf, MXM_GPIO_DIR, 0x03);
-+    if (pci_config_readw(mxm->bdf, 0x44) != MXM_SSVID_3DFX)
-+        return;
-+
-+    mxm->ssid = pci_config_readw(mxm->bdf, 0x46);
-+    setup_3dfx_decode_card(mxm);
-+}
-+
-+static void
-+setup_3dfx_read_settings(struct setup_3dfx_state *mxm)
-+{
-+    u8 packet[SETUP_READ_BYTES];
-+    int bit;
-+
-+    if (!mxm->present)
-+        return;
-+
-+    memset(packet, 0, sizeof(packet));
-+    pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, MXM_GPIO_10);
-+    msleep(50);
-+    pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, MXM_GPIO_11);
-+    msleep(200);
-+
-+    for (bit = 0; bit < (int)sizeof(packet) * 8; bit++) {
-+        u8 data;
-+        pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, MXM_GPIO_10);
-+        msleep(1);
-+        pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, MXM_GPIO_11);
-+        msleep(1);
-+        data = (pci_config_readb(mxm->bdf, MXM_GPIO_DATA) & 0x04) >> 2;
-+        packet[bit / 8] = (packet[bit / 8] << 1) | data;
-+    }
-+
-+    memcpy(mxm->raw, packet, sizeof(mxm->raw));
-+
-+    /*
-+     * v2 read block (live data first). See mxm_protocol.h / the MSP
-+     * monitor_update_host_response(). If the version byte does not match,
-+     * leave the defaults in place rather than decoding garbage.
-+     */
-+    if (packet[0] != MXM_PROTO_VERSION)
-+        return;
-+
-+    mxm->scaler_link = (packet[1] & 0x01) ? 1 : 0;
-+    mxm->scaler_lock = (packet[1] & 0x02) ? 1 : 0;
-+    mxm->in_width = packet[2] | ((u16)packet[3] << 8);
-+    mxm->in_height = packet[4] | ((u16)packet[5] << 8);
-+    mxm->gpu_temp = packet[6];
-+    mxm->smc_temp = packet[7];
-+    mxm->fan_speed = packet[8];
-+
-+    mxm->brightness = packet[9];
-+    if (mxm->brightness < 10)
-+        mxm->brightness = 10;
-+    if (mxm->brightness > 100)
-+        mxm->brightness = 100;
-+
-+    mxm->vcore_code = packet[10];
-+    if (mxm->vcore_code > 6)
-+        mxm->vcore_code = 1;
-+
-+    mxm->fb64 = mxm->m4800 ? (packet[11] ? 1 : 0) : 0;
-+    mxm->vsa_blank_fix_en = mxm->m4800 ? (packet[12] ? 1 : 0) : 1;
-+    mxm->dos43 = packet[13] ? 1 : 0;
-+    /* packet[14] is the legacy sharpness slot (unused; filter owns sharpness) */
-+    mxm->contrast = packet[15] > 100 ? 100 : packet[15];
-+    mxm->peaking = packet[16] > 30 ? 30 : packet[16];
-+    mxm->rgb_r = packet[17] > 100 ? 100 : packet[17];
-+    mxm->rgb_g = packet[18] > 100 ? 100 : packet[18];
-+    mxm->rgb_b = packet[19] > 100 ? 100 : packet[19];
-+
-+    mxm->filter_family = packet[20] < SETUP_FIR_FAM_COUNT
-+        ? packet[20] : SETUP_FIR_FAM_MITCHELL;
-+    {
-+        int f;
-+        for (f = 0; f < SETUP_FIR_FAM_COUNT; f++) {
-+            mxm->filter_p1[f] = setup_fir_clamp(packet[21 + f],
-+                                                setup_fir_p1_max(f));
-+            mxm->filter_p2[f] = setup_fir_clamp(
-+                packet[21 + SETUP_FIR_FAM_COUNT + f], setup_fir_p2_max(f));
-+        }
-+    }
-+}
-+
-+static void
-+setup_3dfx_send_byte(struct setup_3dfx_state *mxm, u8 packet)
-+{
-+    int bit;
-+
-+    pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, MXM_GPIO_00);
-+    msleep(1);
-+    for (bit = 7; bit >= 0; bit--) {
-+        /*
-+         * Drive the data line FIRST with the clock low, let it settle, then
-+         * raise the clock so the MSP samples a stable bit on the rising edge.
-+         * Raising data and clock together (the old sequence) violates setup
-+         * time and, across the many writes an Apply sends, occasionally clocks
-+         * in a wrong bit -> frame desync -> wrong/dropped setting.
-+         */
-+        u8 lo = ((packet >> bit) & 1) ? MXM_GPIO_10 : MXM_GPIO_00; /* data, clk 0 */
-+        u8 hi = ((packet >> bit) & 1) ? MXM_GPIO_11 : MXM_GPIO_01; /* data, clk 1 */
-+
-+        pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, lo);   /* set data (clk low) */
-+        msleep(1);                                        /* setup time */
-+        pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, hi);   /* clock rising edge */
-+        msleep(1);
-+        pci_config_writeb(mxm->bdf, MXM_GPIO_DATA, lo);   /* clock low, data held */
-+        msleep(1);                                        /* hold time */
-+    }
-+}
-+
-+/* v2 write transaction is [index, value]; index MSB (0) selects a write */
-+static void
-+setup_3dfx_write_reg(struct setup_3dfx_state *mxm, u8 index, u8 value)
-+{
-+    setup_3dfx_send_byte(mxm, index);
-+    setup_3dfx_send_byte(mxm, value);
-+}
-+
-+/* 3dfx (card) page: core voltage, framebuffer size, blank fix */
-+static void
-+setup_3dfx_write_settings(struct setup_3dfx_state *mxm)
-+{
-+    if (!mxm->present)
-+        return;
-+
-+    setup_3dfx_write_reg(mxm, SETUP_REG_VCORE, mxm->vcore_code);
-+    if (mxm->m4800) {
-+        setup_3dfx_write_reg(mxm, SETUP_REG_FBSIZE, mxm->fb64 ? 1 : 0);
-+        setup_3dfx_write_reg(mxm, SETUP_REG_VSA_BLANK_FIX,
-+                             mxm->vsa_blank_fix_en ? 1 : 0);
-+    }
-+}
-+
-+/*
-+ * Snapshot of what the card currently holds, so an Apply only writes the
-+ * registers that actually changed. Fewer XIO writes = far less chance of a
-+ * bit-level desync over the slow bit-banged link. Seeded from the read at
-+ * setup entry (setup_panel_baseline_set) and refreshed after each Apply.
-+ */
-+static struct setup_3dfx_state g_panel_applied;
-+
-+static void
-+setup_panel_baseline_set(const struct setup_3dfx_state *mxm)
-+{
-+    g_panel_applied = *mxm;
-+}
-+
-+/* Panel (scaler) page: backlight + scaler image settings (changed regs only) */
-+static void
-+setup_panel_write_settings(struct setup_3dfx_state *mxm)
-+{
-+    struct setup_3dfx_state *base = &g_panel_applied;
-+    int f;
-+    int touched = 0;
-+
-+    if (!mxm->present)
-+        return;
-+
-+    if (mxm->brightness != base->brightness)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_BACKLIGHT, mxm->brightness);
-+    if (mxm->dos43 != base->dos43)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_DOS43, mxm->dos43 ? 1 : 0);
-+    /* legacy SETUP_REG_SHARPNESS is not written: it would clobber the FIR */
-+    if (mxm->contrast != base->contrast)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_CONTRAST, mxm->contrast);
-+    if (mxm->peaking != base->peaking)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_PEAKING, mxm->peaking);
-+    if (mxm->rgb_r != base->rgb_r)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_RGB_R, mxm->rgb_r);
-+    if (mxm->rgb_g != base->rgb_g)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_RGB_G, mxm->rgb_g);
-+    if (mxm->rgb_b != base->rgb_b)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_RGB_B, mxm->rgb_b);
-+
-+    /*
-+     * Filter params are per-family on the SMC. Push only families whose params
-+     * changed (make it active, write P1/P2), then leave the SMC on the selected
-+     * family. Lanczos has no params, so it is only ever set as active.
-+     */
-+    for (f = 0; f < SETUP_FIR_FAM_COUNT; f++) {
-+        int dp1 = mxm->filter_p1[f] != base->filter_p1[f];
-+        int dp2 = mxm->filter_p2[f] != base->filter_p2[f];
-+
-+        if (setup_fir_p1_max(f) == 0 || (!dp1 && !dp2))
-+            continue;
-+        setup_3dfx_write_reg(mxm, SETUP_REG_FILTER_FAMILY, f);
-+        if (dp1)
-+            setup_3dfx_write_reg(mxm, SETUP_REG_FILTER_P1, mxm->filter_p1[f]);
-+        if (dp2 && setup_fir_p2_max(f) > 0)
-+            setup_3dfx_write_reg(mxm, SETUP_REG_FILTER_P2, mxm->filter_p2[f]);
-+        touched = 1;
-+    }
-+    if (touched || mxm->filter_family != base->filter_family)
-+        setup_3dfx_write_reg(mxm, SETUP_REG_FILTER_FAMILY, mxm->filter_family);
-+
-+    *base = *mxm;   /* card now holds these; next Apply diffs against them */
-+}
-+
-+static void
-+setup_3dfx_set_scaler_dos_aspect(int enable)
-+{
-+    struct setup_3dfx_state mxm;
-+
-+    setup_3dfx_init(&mxm);
-+    if (!mxm.present)
-+        return;
-+
-+    setup_3dfx_send_byte(&mxm, SETUP_3DFX_CMD_PREFIX);
-+    setup_3dfx_send_byte(&mxm, enable
-+                         ? SETUP_3DFX_CMD_SCALER_DOS_ASPECT
-+                         : SETUP_3DFX_CMD_SCALER_FULLSCREEN);
-+}
-+
-+static const char *
-+setup_3dfx_fb_name(const struct setup_3dfx_state *mxm)
-+{
-+    if (!mxm->m4800)
-+        return "16 MB";
-+    return mxm->fb64 ? "64 MB" : "32 MB";
-+}
-+
-+static const char *
-+setup_3dfx_vsa_blank_fix_name(const struct setup_3dfx_state *mxm)
-+{
-+    if (!mxm->m4800)
-+        return "Enabled";
-+    return mxm->vsa_blank_fix_en ? "Enabled" : "Disabled";
-+}
-+
-+static const char *
-+setup_3dfx_gpu_name(const struct setup_3dfx_state *mxm)
-+{
-+    if (!mxm->present)
-+        return "Unknown";
-+    return mxm->m4800 ? "Napalm x1" : "Avenger";
-+}
-+
-+static const char *
-+setup_dos43_name(const struct setup_3dfx_state *mxm)
-+{
-+    return mxm->dos43 ? "Enabled" : "Disabled";
-+}
-+
-+static const char *
-+setup_3dfx_pci_speed_name(const struct setup_3dfx_state *mxm)
-+{
-+    return mxm->present ? "66 MHz" : "Unknown";
-+}
-+
-+static void
-+setup_reboot(void);
-+
-+static void
-+setup_3dfx_reset_defaults_and_reboot(void)
-+{
-+    struct setup_3dfx_state mxm;
-+
-+    setup_3dfx_init(&mxm);
-+    if (mxm.present) {
-+        setup_3dfx_defaults(&mxm);
-+        setup_panel_defaults(&mxm);
-+        setup_3dfx_write_settings(&mxm);
-+        setup_panel_write_settings(&mxm);
-+    }
-+
-+    setup_reboot();
-+}
-+
-+static int
-+setup_3dfx_find_gpu(u16 *bdf_out, u16 *device_out)
-+{
-+    int bus;
-+
-+    for (bus = 0; bus < 256; bus++) {
-+        int bdf;
-+        foreachbdf(bdf, bus) {
-+            if (pci_config_readw(bdf, PCI_VENDOR_ID) != TDFX_VENDOR_ID)
-+                continue;
-+            *bdf_out = bdf;
-+            *device_out = pci_config_readw(bdf, PCI_DEVICE_ID);
-+            return 0;
-+        }
-+    }
-+
-+    return -1;
-+}
-+
-+static int
-+setup_vbios_extract_revision(void *rom, char *buf, int len)
-+{
-+    static const char marker[] = "BIOS REV ";
 +    int i;
-+
-+    for (i = 0; i < VSA_ROM_SIZE - sizeof(marker); i++) {
-+        int j;
-+
-+        for (j = 0; j < sizeof(marker) - 1; j++) {
-+            if (readb(rom + i + j) != marker[j])
-+                break;
++    for (i = 0; i + (int)sizeof(marker) <= size; i++) {
++        if (memcmp(rom + i, marker, sizeof(marker) - 1))
++            continue;
++        int start = i + sizeof(marker) - 1;
++        int end = start;
++        while (end < size && ((rom[end] >= '0' && rom[end] <= '9')
++                               || rom[end] == 'v'))
++            end++;
++        if (end > start && end - start < len) {
++            memcpy(value, rom + start, end - start);
++            value[end - start] = 0;
 +        }
-+        if (j == sizeof(marker) - 1) {
-+            int out = 0;
-+
-+            i += sizeof(marker) - 1;
-+            while (out < len - 1 && i < VSA_ROM_SIZE) {
-+                u8 ch = readb(rom + i++);
-+
-+                if (ch <= ' ' || ch > '~')
-+                    break;
-+                buf[out++] = ch;
-+            }
-+            buf[out] = '\0';
-+            return out ? 0 : -1;
-+        }
++        break;
 +    }
-+
-+    return -1;
-+}
-+
-+static void
-+setup_3dfx_vbios_revision(char *buf, int len)
-+{
-+    u16 bdf;
-+    u16 device;
-+    u32 bar0;
-+    u32 rom_orig;
-+    u16 command_orig;
-+    u32 misc0_orig;
-+    u32 misc1_orig;
-+    void *mmio;
-+    void *rom;
-+
-+    strtcpy(buf, "Unknown", len);
-+
-+    if (setup_3dfx_find_gpu(&bdf, &device))
-+        return;
-+    if (device != TDFX_DEV_NAPALM && device != TDFX_DEV_NAPALM2)
-+        return;
-+
-+    bar0 = pci_config_readl(bdf, PCI_BASE_ADDRESS_0) & ~0x0f;
-+    if (!bar0)
-+        return;
-+
-+    mmio = (void*)bar0;
-+    rom = mmio + VSA_ROM_OFFSET;
-+    command_orig = pci_config_readw(bdf, PCI_COMMAND);
-+    rom_orig = pci_config_readl(bdf, PCI_ROM_ADDRESS);
-+
-+    pci_config_writew(bdf, PCI_COMMAND, command_orig | PCI_COMMAND_MEMORY);
-+    pci_config_writel(bdf, PCI_ROM_ADDRESS, (bar0 + VSA_ROM_OFFSET)
-+                      | PCI_ROM_ADDRESS_ENABLE);
-+
-+    misc0_orig = readl(mmio + VSA_MISC_INIT0);
-+    misc1_orig = readl(mmio + VSA_MISC_INIT1);
-+    writel(mmio + VSA_MISC_INIT0, misc0_orig & 0xbfffffff);
-+    writel(mmio + VSA_MISC_INIT1, (misc1_orig & 0xfdffffff) | 0x10);
-+    msleep(1);
-+
-+    if (readb(rom) == 0x55 && readb(rom + 1) == 0xaa)
-+        setup_vbios_extract_revision(rom, buf, len);
-+
-+    writel(mmio + VSA_MISC_INIT0, misc0_orig);
-+    writel(mmio + VSA_MISC_INIT1, misc1_orig);
-+    pci_config_writel(bdf, PCI_ROM_ADDRESS, rom_orig);
-+    pci_config_writew(bdf, PCI_COMMAND, command_orig);
++    free(rom);
 +}
 +
 +static void
@@ -2065,9 +1432,7 @@ index 1effd802..80d05278 100644
 +    setup_draw_menu_item(15, " Main ", SETUP_MENU_MAIN, current_menu, focus);
 +    setup_draw_menu_item(23, " Advanced ", SETUP_MENU_ADVANCED, current_menu, focus);
 +    setup_draw_menu_item(35, " Boot ", SETUP_MENU_BOOT, current_menu, focus);
-+    setup_draw_menu_item(43, " 3dfx ", SETUP_MENU_3DFX, current_menu, focus);
-+    setup_draw_menu_item(51, " Panel ", SETUP_MENU_PANEL, current_menu, focus);
-+    setup_draw_menu_item(60, " Save & Exit ", SETUP_MENU_SAVE_EXIT, current_menu, focus);
++    setup_draw_menu_item(45, " Save & Exit ", SETUP_MENU_SAVE_EXIT, current_menu, focus);
 +}
 +
 +static void
@@ -2119,7 +1484,6 @@ index 1effd802..80d05278 100644
 +    setup_draw_action_row(6, "Save Changes and Reboot", save->selected == 0, focus);
 +    setup_draw_action_row(7, "Discard Changes and Reboot", save->selected == 1, focus);
 +    setup_draw_action_row(9, "Load Setup Defaults", save->selected == 2, focus);
-+    setup_draw_action_row(11, "Apply 3dfx Defaults and Reboot", save->selected == 3, focus);
 +    setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Select  ESC Reboot");
 +}
 +
@@ -2200,12 +1564,12 @@ index 1effd802..80d05278 100644
 +}
 +
 +static void
-+setup_draw_info_page(const struct setup_3dfx_state *mxm)
++setup_draw_info_page(const char *vbios)
 +{
 +    char value[64];
 +
 +    setup_clear_page();
-+    setup_draw_value_row(6, "Laptop", "Precision M4800 3dfx Edition",
++    setup_draw_value_row(6, "Laptop", "Dell Precision M4800",
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
 +    setup_draw_value_row(7, "BIOS Package", SETUP_BIOS_VERSION,
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
@@ -2217,18 +1581,27 @@ index 1effd802..80d05278 100644
 +    setup_draw_value_row(10, "System Memory", value,
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
 +
-+    setup_draw_value_row(12, "Card Model", mxm->model,
++    u32 id = pci_config_readl(pci_to_bdf(0, 2, 0), PCI_VENDOR_ID);
++    setup_draw_value_row(12, "Graphics", id == M4800_HD4600_ID
++                         ? "Intel HD Graphics 4600 (integrated)" : "Unknown",
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
-+    setup_draw_value_row(13, "GPU Model", setup_3dfx_gpu_name(mxm),
++    if (id == 0xffffffff)
++        strtcpy(value, "Unavailable", sizeof(value));
++    else
++        snprintf(value, sizeof(value), "%04x:%04x", (u16)id, (u16)(id >> 16));
++    setup_draw_value_row(13, "Graphics Device ID", value,
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
-+    setup_draw_value_row(14, "GPU Memory", mxm->present ? setup_3dfx_fb_name(mxm) : "Unknown",
++
++    u16 ggc = pci_config_readw(pci_to_bdf(0, 0, 0), HASWELL_GGC);
++    if (id == M4800_HD4600_ID && ggc != 0xffff)
++        snprintf(value, sizeof(value), "%u MiB", ((ggc >> 3) & 0x1f) * 32);
++    else
++        strtcpy(value, "Unknown", sizeof(value));
++    setup_draw_value_row(14, "Preallocated Graphics Memory", value,
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
-+    setup_3dfx_vbios_revision(value, sizeof(value));
-+    setup_draw_value_row(15, "VBIOS Revision", value,
++    setup_draw_value_row(15, "Intel VBIOS Revision", vbios,
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
-+    setup_draw_value_row(16, "Display Type", mxm->display,
-+                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
-+    setup_draw_value_row(17, "PCI Bus Speed", setup_3dfx_pci_speed_name(mxm),
++    setup_draw_value_row(16, "Internal Panel Path", "eDP to LVDS (RTD2136S)",
 +                         SETUP_ATTR_DISABLED, SETUP_ATTR_DISABLED);
 +
 +    setup_coreboot_version(value, sizeof(value));
@@ -2824,126 +2197,6 @@ index 1effd802..80d05278 100644
 +}
 +
 +static void
-+setup_draw_3dfx_row(u8 row, const char *name, const char *value, u8 attr)
-+{
-+    setup_draw_value_row(row, name, value,
-+                         attr == SETUP_ATTR_DISABLED ? SETUP_ATTR_DISABLED : SETUP_ATTR_NORMAL,
-+                         attr);
-+}
-+
-+static void
-+setup_draw_3dfx_page(const struct setup_3dfx_state *mxm, int focus)
-+{
-+    char value[24];
-+    u8 vcore_attr = mxm->selected == 0 && focus == SETUP_FOCUS_PAGE
-+        ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL;
-+    u8 fb_attr = mxm->m4800
-+        ? (mxm->selected == 1 && focus == SETUP_FOCUS_PAGE
-+           ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL)
-+        : SETUP_ATTR_DISABLED;
-+    u8 blank_fix_attr = mxm->m4800
-+        ? (mxm->selected == 2 && focus == SETUP_FOCUS_PAGE
-+           ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL)
-+        : SETUP_ATTR_DISABLED;
-+
-+    setup_clear_page();
-+
-+    if (!mxm->present) {
-+        setup_draw_3dfx_row(8, "Card", mxm->model, SETUP_ATTR_DISABLED);
-+        setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Apply  ESC Reboot");
-+        return;
-+    }
-+
-+    setup_draw_3dfx_row(6, "Card Model", mxm->model, SETUP_ATTR_DISABLED);
-+    setup_draw_3dfx_row(7, "GPU Model", setup_3dfx_gpu_name(mxm), SETUP_ATTR_DISABLED);
-+    setup_draw_3dfx_row(8, "Card Revision", mxm->revision, SETUP_ATTR_DISABLED);
-+    setup_3dfx_vbios_revision(value, sizeof(value));
-+    setup_draw_3dfx_row(9, "VBIOS Revision", value, SETUP_ATTR_DISABLED);
-+    setup_draw_3dfx_row(10, "Display Type", mxm->display, SETUP_ATTR_DISABLED);
-+    setup_draw_3dfx_row(11, "PCI Bus Speed", setup_3dfx_pci_speed_name(mxm),
-+                         SETUP_ATTR_DISABLED);
-+
-+    snprintf(value, sizeof(value), "%u.%u0 V", (mxm->vcore_code + 25) / 10,
-+             (mxm->vcore_code + 25) % 10);
-+    setup_draw_3dfx_row(13, "Core Voltage", value, vcore_attr);
-+    setup_draw_3dfx_row(14, "Framebuffer Memory", setup_3dfx_fb_name(mxm), fb_attr);
-+    setup_draw_3dfx_row(15, mxm->m4800 ? "VSA NT Blank Fix" : "Avenger Blank Fix",
-+                         setup_3dfx_vsa_blank_fix_name(mxm), blank_fix_attr);
-+
-+    snprintf(value, sizeof(value), "%u C", mxm->gpu_temp);
-+    setup_draw_3dfx_row(17, "GPU Temperature", value, SETUP_ATTR_DISABLED);
-+    snprintf(value, sizeof(value), "%u C", mxm->smc_temp);
-+    setup_draw_3dfx_row(18, "SMC Temperature", value, SETUP_ATTR_DISABLED);
-+    snprintf(value, sizeof(value), "%u %%", mxm->fan_speed);
-+    setup_draw_3dfx_row(19, "Fan Speed", value, SETUP_ATTR_DISABLED);
-+
-+    setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Apply  ESC Reboot  Left/Right Change");
-+}
-+
-+static void
-+setup_draw_panel_page(const struct setup_3dfx_state *mxm, int focus)
-+{
-+    char value[24];
-+    u8 attr[10];
-+    int i;
-+    int fam = mxm->filter_family;
-+
-+    if (fam < 0 || fam >= SETUP_FIR_FAM_COUNT)
-+        fam = SETUP_FIR_FAM_MITCHELL;
-+
-+    for (i = 0; i < 10; i++)
-+        attr[i] = mxm->panel_selected == i && focus == SETUP_FOCUS_PAGE
-+            ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL;
-+
-+    setup_clear_page();
-+
-+    if (!mxm->present) {
-+        setup_draw_3dfx_row(8, "Card", mxm->model, SETUP_ATTR_DISABLED);
-+        setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Apply  ESC Reboot");
-+        return;
-+    }
-+
-+    snprintf(value, sizeof(value), "%u %%", mxm->brightness);
-+    setup_draw_value_row(6, "Panel Backlight", value, SETUP_ATTR_NORMAL, attr[0]);
-+
-+    setup_draw_value_row(8, "Force 4:3 for DOS modes", setup_dos43_name(mxm),
-+                         SETUP_ATTR_NORMAL, attr[1]);
-+
-+    setup_draw_value_row(9, "Scaling Filter", setup_fir_family_name[fam],
-+                         SETUP_ATTR_NORMAL, attr[2]);
-+    if (setup_fir_p1_max(fam) > 0) {
-+        char v1[8];
-+        setup_fir_fmt(setup_fir_p1_x100(fam, mxm->filter_p1[fam]), v1);
-+        snprintf(value, sizeof(value), "%s %s", setup_fir_p1_label(fam), v1);
-+    } else {
-+        snprintf(value, sizeof(value), "fixed kernel");
-+    }
-+    setup_draw_value_row(10, "Filter Parameter 1", value, SETUP_ATTR_NORMAL, attr[3]);
-+    if (setup_fir_p2_max(fam) > 0) {
-+        char v2[8];
-+        setup_fir_fmt(mxm->filter_p2[fam] * 5, v2);
-+        snprintf(value, sizeof(value), "C %s", v2);
-+    } else {
-+        snprintf(value, sizeof(value), "n/a");
-+    }
-+    setup_draw_value_row(11, "Filter Parameter 2", value, SETUP_ATTR_NORMAL, attr[4]);
-+
-+    snprintf(value, sizeof(value), "%u", mxm->contrast);
-+    setup_draw_value_row(12, "Contrast", value, SETUP_ATTR_NORMAL, attr[5]);
-+    snprintf(value, sizeof(value), "%u", mxm->peaking);
-+    setup_draw_value_row(13, "Edge Enhance", value, SETUP_ATTR_NORMAL, attr[6]);
-+
-+    snprintf(value, sizeof(value), "%u", mxm->rgb_r);
-+    setup_draw_value_row(15, "White Balance R", value, SETUP_ATTR_NORMAL, attr[7]);
-+    snprintf(value, sizeof(value), "%u", mxm->rgb_g);
-+    setup_draw_value_row(16, "White Balance G", value, SETUP_ATTR_NORMAL, attr[8]);
-+    snprintf(value, sizeof(value), "%u", mxm->rgb_b);
-+    setup_draw_value_row(17, "White Balance B", value, SETUP_ATTR_NORMAL, attr[9]);
-+
-+    setup_footer("F1 Help  Tab Menu  F9 Def  F10 Apply  PgUp/PgDn Ends  Left/Right Change");
-+}
-+
-+static void
 +setup_reboot(void)
 +{
 +    qemu_reboot();
@@ -2961,22 +2214,18 @@ index 1effd802..80d05278 100644
 +                        const struct setup_advanced_state *adv,
 +                        const struct setup_boot_state *boot,
 +                        const struct setup_datetime_state *dt,
-+                        const struct setup_3dfx_state *mxm,
++                        const char *vbios,
 +                        const struct setup_save_exit_state *save)
 +{
 +    setup_draw_tabs(menu, focus);
 +    if (menu == SETUP_MENU_INFO)
-+        setup_draw_info_page(mxm);
++        setup_draw_info_page(vbios);
 +    else if (menu == SETUP_MENU_MAIN)
 +        setup_draw_main_page(dt, focus);
 +    else if (menu == SETUP_MENU_ADVANCED)
 +        setup_draw_advanced_page(adv, focus);
 +    else if (menu == SETUP_MENU_BOOT)
 +        setup_draw_boot_page(boot, focus);
-+    else if (menu == SETUP_MENU_3DFX)
-+        setup_draw_3dfx_page(mxm, focus);
-+    else if (menu == SETUP_MENU_PANEL)
-+        setup_draw_panel_page(mxm, focus);
 +    else
 +        setup_draw_save_exit_page(save, focus);
 +}
@@ -2986,7 +2235,7 @@ index 1effd802..80d05278 100644
 +                        const struct setup_advanced_state *adv,
 +                        const struct setup_boot_state *boot,
 +                        const struct setup_datetime_state *dt,
-+                        const struct setup_3dfx_state *mxm,
++                        const char *vbios,
 +                        const struct setup_save_exit_state *save)
 +{
 +    const char *title = "Setup Help";
@@ -3120,76 +2369,6 @@ index 1effd802..80d05278 100644
 +                line3 = "Use Auto to avoid a duplicate SD drive in Win98.";
 +                action = "Press F10 to save.";
 +            }
-+        } else if (menu == SETUP_MENU_3DFX) {
-+            if (!mxm->present) {
-+                title = "3dfx MXM Card";
-+                line1 = "No supported 3dfx MXM card was detected.";
-+                line2 = "Card settings cannot be changed.";
-+                line3 = "";
-+            } else if (mxm->selected == 0) {
-+                title = "Core Voltage";
-+                line1 = "Sets the MXM card GPU core voltage.";
-+                line2 = "This value is stored on the MXM card.";
-+                line3 = "If video fails, spam R at boot to reset settings.";
-+                action = "Press F10 to apply to the card.";
-+            } else if (mxm->selected == 1) {
-+                title = "Framebuffer Memory";
-+                line1 = "Selects 32 MB or 64 MB framebuffer on M4800.";
-+                line2 = "This value is stored on the MXM card.";
-+                line3 = "64 MB on Windows 98 requires the vsa64fix.exe patch.";
-+                action = "Press F10 to apply, then reboot.";
-+            } else {
-+                title = mxm->m4800 ? "VSA NT Blank Fix" : "Avenger Blank Fix";
-+                line1 = mxm->m4800 ? "Compensates for the NT driver's image shift."
-+                                   : "Required for Avenger and always enabled.";
-+                line2 = mxm->m4800 ? "Not needed with a VSA100-dvi-shiftfix driver patch."
-+                                   : "This value is not user-selectable.";
-+                line3 = mxm->m4800 ? "This value is stored on the MXM card." : "";
-+                action = mxm->m4800 ? "Press F10 to apply to the card." : "";
-+            }
-+        } else if (menu == SETUP_MENU_PANEL) {
-+            if (!mxm->present) {
-+                title = "Panel and Scaler";
-+                line1 = "No supported 3dfx MXM card was detected.";
-+                line2 = "Panel settings cannot be changed.";
-+                line3 = "";
-+            } else if (mxm->panel_selected == 0) {
-+                title = "Panel Backlight";
-+                line1 = "Sets the MXM card panel backlight level.";
-+                line2 = "This value is stored on the MXM card.";
-+                line3 = "";
-+                action = "Press F10 to apply to the card.";
-+            } else if (mxm->panel_selected == 1) {
-+                title = "Force 4:3 for DOS modes";
-+                line1 = "Pillarboxes narrow DOS modes to their 4:3 shape";
-+                line2 = "instead of stretching. SeaBIOS always stretches at";
-+                line3 = "boot; this applies once the OS takes over.";
-+                action = "Press F10 to apply to the card.";
-+            } else if (mxm->panel_selected == 2) {
-+                title = "Scaling Filter";
-+                line1 = "Kernel used to upscale to the panel. Mitchell is a";
-+                line2 = "good default; Keys sharper; Gaussian soft; Lanczos-2";
-+                line3 = "sharpest (rings most). Stored on the MXM card.";
-+                action = "Press F10 to apply to the card.";
-+            } else if (mxm->panel_selected == 3 || mxm->panel_selected == 4) {
-+                title = "Filter Parameter";
-+                line1 = "Shapes the scaling filter; each family keeps its own.";
-+                line2 = "Lower/negative = sharper with ringing; higher = softer.";
-+                line3 = "PgUp/PgDn jump to the ends. Stored on the MXM card.";
-+                action = "Press F10 to apply to the card.";
-+            } else if (mxm->panel_selected == 5 || mxm->panel_selected == 6) {
-+                title = mxm->panel_selected == 5 ? "Contrast" : "Edge Enhance";
-+                line1 = "Adjusts the scaler image processing.";
-+                line2 = "Contrast 0-100; Edge Enhance 0-30 (0 = off).";
-+                line3 = "This value is stored on the MXM card.";
-+                action = "Press F10 to apply to the card.";
-+            } else {
-+                title = "White Balance";
-+                line1 = "Per-channel white balance, 0-100 (50 is neutral).";
-+                line2 = "All three channels apply together.";
-+                line3 = "This value is stored on the MXM card.";
-+                action = "Press F10 to apply to the card.";
-+            }
 +        } else if (menu == SETUP_MENU_SAVE_EXIT) {
 +            title = "Save and Exit";
 +            line1 = "Select an action and press Enter or F10.";
@@ -3199,7 +2378,7 @@ index 1effd802..80d05278 100644
 +    }
 +
 +    setup_help_popup(title, line1, line2, line3, action);
-+    setup_draw_current_page(menu, focus, adv, boot, dt, mxm, save);
++    setup_draw_current_page(menu, focus, adv, boot, dt, vbios, save);
 +}
 +
 +static void
@@ -3210,7 +2389,7 @@ index 1effd802..80d05278 100644
 +    int focus = SETUP_FOCUS_MENU;
 +    struct setup_advanced_state adv;
 +    struct setup_boot_state boot;
-+    struct setup_3dfx_state mxm;
++    char vbios[16];
 +    struct setup_datetime_state dt;
 +    struct setup_save_exit_state save;
 +
@@ -3238,9 +2417,7 @@ index 1effd802..80d05278 100644
 +    boot.usb_fixed_disk = setup_read_usb_fixed_disk();
 +    boot.sd_fixed_disk = setup_read_sd_fixed_disk();
 +    boot.selected = 0;
-+    setup_3dfx_init(&mxm);
-+    setup_3dfx_read_settings(&mxm);
-+    setup_panel_baseline_set(&mxm);   /* Apply diffs against what was read */
++    setup_intel_vbios_version(vbios, sizeof(vbios));
 +    setup_read_datetime(&dt);
 +    setup_battery_init();
 +    dt.selected = 0;
@@ -3261,12 +2438,12 @@ index 1effd802..80d05278 100644
 +    setup_hide_cursor();
 +    setup_screen_init();
 +
-+    setup_puts_attr(1, 16, "Precision M4800 3dfx Edition - Setup Utility", SETUP_ATTR_TITLE);
++    setup_puts_attr(1, 22, "Dell Precision M4800 - Setup Utility", SETUP_ATTR_TITLE);
 +    setup_draw_box(2, 1, 23, 78, SETUP_ATTR_NORMAL);
 +    setup_draw_hline(4, 2, 76, SETUP_ATTR_NORMAL);
 +    setup_put_char_attr(4, 1, SETUP_BOX_LT, SETUP_ATTR_NORMAL);
 +    setup_put_char_attr(4, 78, SETUP_BOX_RT, SETUP_ATTR_NORMAL);
-+    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++    setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +    setup_puts(24, 0, "");
 +
 +    for (;;) {
@@ -3287,7 +2464,7 @@ index 1effd802..80d05278 100644
 +
 +        if (scan_code == SETUP_KEY_F1) {
 +            if (menu != SETUP_MENU_MAIN)
-+                setup_show_current_help(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                setup_show_current_help(menu, focus, &adv, &boot, &dt, vbios, &save);
 +            continue;
 +        }
 +
@@ -3299,7 +2476,7 @@ index 1effd802..80d05278 100644
 +            if (!(menu == SETUP_MENU_MAIN && focus == SETUP_FOCUS_PAGE))
 +                menu = menu == SETUP_MENU_COUNT - 1 ? 0 : menu + 1;
 +            focus = SETUP_FOCUS_MENU;
-+            setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++            setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +            setup_clear_message();
 +            if (invalid)
 +                setup_message("Incomplete or invalid value discarded.");
@@ -3312,14 +2489,14 @@ index 1effd802..80d05278 100644
 +                    menu = menu == 0 ? SETUP_MENU_COUNT - 1 : menu - 1;
 +                else
 +                    menu = menu == SETUP_MENU_COUNT - 1 ? 0 : menu + 1;
-+                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                setup_clear_message();
 +            }
 +            if (scan_code == SETUP_KEY_DOWN || scan_code == SETUP_KEY_ENTER) {
 +                if (menu == SETUP_MENU_INFO)
 +                    continue;
 +                focus = SETUP_FOCUS_PAGE;
-+                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +            }
 +            continue;
 +        }
@@ -3357,7 +2534,7 @@ index 1effd802..80d05278 100644
 +                    dt.selected--;
 +                else
 +                    dt.selected = dt.selected == 5 ? 0 : dt.selected + 1;
-+                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                setup_clear_message();
 +                if (invalid)
 +                    setup_message("Incomplete or invalid value discarded.");
@@ -3383,7 +2560,7 @@ index 1effd802..80d05278 100644
 +            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
 +                if (scan_code == SETUP_KEY_UP && adv.selected == 0) {
 +                    focus = SETUP_FOCUS_MENU;
-+                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                    continue;
 +                }
 +                if (scan_code == SETUP_KEY_UP)
@@ -3479,7 +2656,7 @@ index 1effd802..80d05278 100644
 +            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
 +                if (scan_code == SETUP_KEY_UP && boot.selected == 0) {
 +                    focus = SETUP_FOCUS_MENU;
-+                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                    continue;
 +                }
 +                if (scan_code == SETUP_KEY_UP)
@@ -3533,13 +2710,13 @@ index 1effd802..80d05278 100644
 +            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
 +                if (scan_code == SETUP_KEY_UP && save.selected == 0) {
 +                    focus = SETUP_FOCUS_MENU;
-+                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
++                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                    continue;
 +                }
 +                if (scan_code == SETUP_KEY_UP)
-+                    save.selected = save.selected == 0 ? 3 : save.selected - 1;
++                    save.selected = save.selected == 0 ? 2 : save.selected - 1;
 +                else
-+                    save.selected = save.selected == 3 ? 0 : save.selected + 1;
++                    save.selected = save.selected == 2 ? 0 : save.selected + 1;
 +                setup_draw_save_exit_page(&save, focus);
 +                setup_clear_message();
 +                continue;
@@ -3562,214 +2739,12 @@ index 1effd802..80d05278 100644
 +                    save.selected = 0;
 +                    setup_draw_save_exit_page(&save, focus);
 +                    setup_message("Setup defaults loaded. Select save to keep them.");
-+                } else {
-+                    setup_3dfx_reset_defaults_and_reboot();
 +                }
 +                continue;
 +            }
 +            continue;
 +        }
 +
-+        if (menu == SETUP_MENU_PANEL) {
-+            int max_selected = 9;
-+
-+            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
-+                if (scan_code == SETUP_KEY_UP && mxm.panel_selected == 0) {
-+                    focus = SETUP_FOCUS_MENU;
-+                    setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
-+                    continue;
-+                }
-+                if (scan_code == SETUP_KEY_UP)
-+                    mxm.panel_selected = mxm.panel_selected == 0
-+                        ? max_selected : mxm.panel_selected - 1;
-+                else
-+                    mxm.panel_selected = mxm.panel_selected == max_selected
-+                        ? 0 : mxm.panel_selected + 1;
-+                setup_draw_panel_page(&mxm, focus);
-+                setup_clear_message();
-+                continue;
-+            }
-+
-+            if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_RIGHT
-+                || scan_code == SETUP_KEY_MINUS || scan_code == SETUP_KEY_PLUS
-+                || scan_code == SETUP_KEY_ENTER) {
-+                int increase = scan_code != SETUP_KEY_MINUS && scan_code != SETUP_KEY_LEFT;
-+
-+                if (mxm.present) {
-+                    int fam = mxm.filter_family;
-+                    switch (mxm.panel_selected) {
-+                    case 0:
-+                        if (increase && mxm.brightness < 100)
-+                            mxm.brightness++;
-+                        if (!increase && mxm.brightness > 10)
-+                            mxm.brightness--;
-+                        break;
-+                    case 1:
-+                        mxm.dos43 = !mxm.dos43;
-+                        break;
-+                    case 2:
-+                        if (increase)
-+                            mxm.filter_family = (fam + 1)
-+                                % SETUP_FIR_FAM_COUNT;
-+                        else
-+                            mxm.filter_family = (fam + SETUP_FIR_FAM_COUNT - 1)
-+                                % SETUP_FIR_FAM_COUNT;
-+                        break;
-+                    case 3:
-+                        if (increase
-+                            && mxm.filter_p1[fam] < setup_fir_p1_max(fam))
-+                            mxm.filter_p1[fam]++;
-+                        if (!increase && mxm.filter_p1[fam] > 0)
-+                            mxm.filter_p1[fam]--;
-+                        break;
-+                    case 4:
-+                        if (increase
-+                            && mxm.filter_p2[fam] < setup_fir_p2_max(fam))
-+                            mxm.filter_p2[fam]++;
-+                        if (!increase && mxm.filter_p2[fam] > 0)
-+                            mxm.filter_p2[fam]--;
-+                        break;
-+                    case 5:
-+                        if (increase && mxm.contrast < 100)
-+                            mxm.contrast++;
-+                        if (!increase && mxm.contrast > 0)
-+                            mxm.contrast--;
-+                        break;
-+                    case 6:
-+                        if (increase && mxm.peaking < 30)
-+                            mxm.peaking++;
-+                        if (!increase && mxm.peaking > 0)
-+                            mxm.peaking--;
-+                        break;
-+                    case 7:
-+                        if (increase && mxm.rgb_r < 100)
-+                            mxm.rgb_r++;
-+                        if (!increase && mxm.rgb_r > 0)
-+                            mxm.rgb_r--;
-+                        break;
-+                    case 8:
-+                        if (increase && mxm.rgb_g < 100)
-+                            mxm.rgb_g++;
-+                        if (!increase && mxm.rgb_g > 0)
-+                            mxm.rgb_g--;
-+                        break;
-+                    default:
-+                        if (increase && mxm.rgb_b < 100)
-+                            mxm.rgb_b++;
-+                        if (!increase && mxm.rgb_b > 0)
-+                            mxm.rgb_b--;
-+                        break;
-+                    }
-+                }
-+                setup_draw_panel_page(&mxm, focus);
-+                continue;
-+            }
-+
-+            if (scan_code == SETUP_KEY_PGUP || scan_code == SETUP_KEY_PGDN) {
-+                int to_max = scan_code == SETUP_KEY_PGUP;
-+
-+                if (mxm.present) {
-+                    int fam = mxm.filter_family;
-+                    switch (mxm.panel_selected) {
-+                    case 0: mxm.brightness = to_max ? 100 : 10; break;
-+                    case 2: mxm.filter_family =
-+                        to_max ? SETUP_FIR_FAM_COUNT - 1 : 0; break;
-+                    case 3: mxm.filter_p1[fam] =
-+                        to_max ? setup_fir_p1_max(fam) : 0; break;
-+                    case 4: mxm.filter_p2[fam] =
-+                        to_max ? setup_fir_p2_max(fam) : 0; break;
-+                    case 5: mxm.contrast = to_max ? 100 : 0; break;
-+                    case 6: mxm.peaking = to_max ? 30 : 0; break;
-+                    case 7: mxm.rgb_r = to_max ? 100 : 0; break;
-+                    case 8: mxm.rgb_g = to_max ? 100 : 0; break;
-+                    case 9: mxm.rgb_b = to_max ? 100 : 0; break;
-+                    default: break;
-+                    }
-+                }
-+                setup_draw_panel_page(&mxm, focus);
-+                continue;
-+            }
-+
-+            if (scan_code == SETUP_KEY_F9) {
-+                if (mxm.present) {
-+                    setup_panel_defaults(&mxm);
-+                    setup_draw_panel_page(&mxm, focus);
-+                    setup_message("Panel defaults loaded. Press F10 to apply to the MXM card.");
-+                }
-+                continue;
-+            }
-+
-+            if (scan_code == SETUP_KEY_F10) {
-+                if (mxm.present) {
-+                    setup_panel_write_settings(&mxm);
-+                    setup_draw_panel_page(&mxm, focus);
-+                    setup_message("Panel settings applied to MXM card.");
-+                }
-+                continue;
-+            }
-+            continue;
-+        }
-+
-+        if (menu != SETUP_MENU_3DFX) {
-+            if (scan_code == SETUP_KEY_UP) {
-+                focus = SETUP_FOCUS_MENU;
-+                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
-+            }
-+            continue;
-+        }
-+
-+        if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
-+            int max_selected = mxm.m4800 ? 2 : 0;
-+            if (scan_code == SETUP_KEY_UP && mxm.selected == 0) {
-+                focus = SETUP_FOCUS_MENU;
-+                setup_draw_current_page(menu, focus, &adv, &boot, &dt, &mxm, &save);
-+                continue;
-+            }
-+            if (scan_code == SETUP_KEY_UP)
-+                mxm.selected = mxm.selected == 0 ? max_selected : mxm.selected - 1;
-+            else
-+                mxm.selected = mxm.selected == max_selected ? 0 : mxm.selected + 1;
-+            setup_draw_3dfx_page(&mxm, focus);
-+            setup_clear_message();
-+            continue;
-+        }
-+
-+        if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_RIGHT
-+            || scan_code == SETUP_KEY_MINUS || scan_code == SETUP_KEY_PLUS
-+            || scan_code == SETUP_KEY_ENTER) {
-+            int increase = scan_code != SETUP_KEY_MINUS && scan_code != SETUP_KEY_LEFT;
-+
-+            if (mxm.present && mxm.selected == 0) {
-+                if (increase && mxm.vcore_code < 6)
-+                    mxm.vcore_code++;
-+                if (!increase && mxm.vcore_code > 0)
-+                    mxm.vcore_code--;
-+            } else if (mxm.present && mxm.m4800 && mxm.selected == 1) {
-+                mxm.fb64 = !mxm.fb64;
-+            } else if (mxm.present && mxm.m4800 && mxm.selected == 2) {
-+                mxm.vsa_blank_fix_en = !mxm.vsa_blank_fix_en;
-+            }
-+            setup_draw_3dfx_page(&mxm, focus);
-+            continue;
-+        }
-+
-+        if (scan_code == SETUP_KEY_F9) {
-+            if (mxm.present) {
-+                setup_3dfx_defaults(&mxm);
-+                setup_draw_3dfx_page(&mxm, focus);
-+                setup_message("3dfx defaults loaded. Press F10 to apply to the MXM card.");
-+            }
-+            continue;
-+        }
-+
-+        if (scan_code == SETUP_KEY_F10) {
-+            if (mxm.present) {
-+                setup_3dfx_write_settings(&mxm);
-+                setup_draw_3dfx_page(&mxm, focus);
-+                setup_message("3dfx settings applied to MXM card.");
-+            }
-+            continue;
-+        }
 +    }
 +}
 +
@@ -3791,17 +2766,8 @@ index 1effd802..80d05278 100644
 +        return;
 +    }
 +
-+    for (;;) {
-+        int oldkey = get_keystroke_full(0);
-+
-+        if (oldkey < 0)
-+            break;
-+        if ((oldkey & 0xff) == SETUP_3DFX_RESET_KEY
-+            || (oldkey & 0xff) == SETUP_3DFX_RESET_KEY_LOWER) {
-+            setup_3dfx_reset_defaults_and_reboot();
-+            return;
-+        }
-+    }
++    while (get_keystroke_full(0) >= 0)
++        ;
 +
 +    char *bootmsg = romfile_loadfile("etc/boot-menu-message", NULL);
 +    int menukey = romfile_loadint("etc/boot-menu-key", 1);
@@ -3816,13 +2782,6 @@ index 1effd802..80d05278 100644
 +        return;
 +
 +    int scan_code = keystroke >> 8;
-+    int key_ascii = keystroke & 0xff;
-+    if (key_ascii == SETUP_3DFX_RESET_KEY
-+        || key_ascii == SETUP_3DFX_RESET_KEY_LOWER) {
-+        setup_3dfx_reset_defaults_and_reboot();
-+        return;
-+    }
-+
 +    if (scan_code == SETUP_MENU_KEY) {
 +        show_setup_screen();
 +        return;
@@ -3984,14 +2943,13 @@ index 1effd802..80d05278 100644
 +call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
 +{
 +    dprintf(1, "Booting from %04x:%04x\n", bootsegip.seg, bootsegip.offset);
-     struct bregs br;
-     memset(&br, 0, sizeof(br));
-     br.flags = F_IF;
-@@ -871,7 +4465,22 @@ call_boot_entry(struct segoff_s bootsegip, u8 bootdrv)
-     // Set the magic number in ax and the boot drive in dl.
-     br.dl = bootdrv;
-     br.ax = 0xaa55;
-+    setup_3dfx_set_scaler_dos_aspect(1);
++    struct bregs br;
++    memset(&br, 0, sizeof(br));
++    br.flags = F_IF;
++    br.code = bootsegip;
++    // Set the magic number in ax and the boot drive in dl.
++    br.dl = bootdrv;
++    br.ax = 0xaa55;
 +    /* Optional "cpu_cache" setup option: disable the CPU caches (no-fill
 +     * mode) as the very last step before jumping to the boot sector.
 +     * coreboot cannot do this - SeaBIOS's transition32 (romlayout.S) clears
@@ -4006,17 +2964,5 @@ index 1effd802..80d05278 100644
 +        wbinvd();                    // empty the cache so accesses miss to DRAM
 +    }
      farcall16(&br);
-+    setup_3dfx_set_scaler_dos_aspect(0);
  }
-
- // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +4555,9 @@ boot_cbfs(struct cbfs_file *file)
-     if (!CONFIG_COREBOOT_FLASH)
-         return;
-     printf("Booting from CBFS...\n");
-+    setup_3dfx_set_scaler_dos_aspect(1);
-     cbfs_run_payload(file);
-+    setup_3dfx_set_scaler_dos_aspect(0);
- }
-
- // Boot from a BEV entry on an optionrom.
+ 
