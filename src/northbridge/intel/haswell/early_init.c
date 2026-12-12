@@ -13,7 +13,7 @@
 /* RCBA helpers */
 #define SRCBA32(reg)        *(volatile u32 *)(CONFIG_FIXED_RCBA_MMIO_BASE + (reg))
 
-/* 0x3418 – Function-Disable register */
+/* 0x3418 â€“ Function-Disable register */
 #define SRCBA_FD            0x3418
 #define SRCBA_FD_HDA_DIS    (1 << 4)
 
@@ -89,7 +89,9 @@ static void haswell_setup_igd(void)
 	ggc = pci_read_config16(HOST_BRIDGE, GGC);
 	ggc &= ~0x3f8;
 	if (igd_enabled) {
-		ggc |= GGC_GTT_2MB | GGC_IGD_MEM_IN_32MB_UNITS(1);
+		const unsigned int stolen_units = CONFIG(M4800_IGD_64M) ? 2 : 1;
+
+		ggc |= GGC_GTT_2MB | GGC_IGD_MEM_IN_32MB_UNITS(stolen_units);
 		ggc &= ~GGC_DISABLE_VGA_IO_DECODE;
 	} else {
 		ggc |= GGC_GTT_0MB | GGC_IGD_MEM_IN_32MB_UNITS(0) | GGC_DISABLE_VGA_IO_DECODE;
@@ -226,8 +228,13 @@ void haswell_early_initialization(void)
 	/* Setup all BARs required for early PCIe and raminit */
 	haswell_setup_bars();
 
-	/* Disable the iGPU before MRC runs */
-	haswell_disable_igd_early();
+	/* MRC must see IGD to reserve stolen memory and the GTT. Keep the
+	 * discrete-only configuration available for the original 3dfx build.
+	 */
+	if (CONFIG(ONBOARD_VGA_IS_PRIMARY))
+		pci_or_config32(HOST_BRIDGE, DEVEN, DEVEN_D2EN | DEVEN_D3EN);
+	else
+		haswell_disable_igd_early();
 
 	haswell_setup_hda_early();
 

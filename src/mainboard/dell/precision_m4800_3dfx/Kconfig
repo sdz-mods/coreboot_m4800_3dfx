@@ -10,6 +10,8 @@ config BOARD_SPECIFIC_OPTIONS
 	select HAVE_ACPI_TABLES
 	select HAVE_CMOS_DEFAULT
 	select HAVE_OPTION_TABLE
+	select INTEL_GMA_HAVE_VBT
+	select MAINBOARD_HAS_LIBGFXINIT
 	select MAINBOARD_HAS_TPM1
 	select MAINBOARD_USES_IFD_GBE_REGION
 	select MEMORY_MAPPED_TPM
@@ -18,11 +20,18 @@ config BOARD_SPECIFIC_OPTIONS
 	select SOUTHBRIDGE_INTEL_LYNXPOINT
 	select SYSTEM_TYPE_LAPTOP
 
+config M4800_IGD_64M
+	bool "Reserve 64 MiB for Intel integrated graphics"
+	depends on ONBOARD_VGA_IS_PRIMARY && !USE_NATIVE_RAMINIT && !USE_BROADWELL_MRC
+	help
+	  Reserve 64 MiB of system RAM for the integrated graphics controller
+	  instead of 32 MiB. The GTT allocation is unchanged.
+
 config MAINBOARD_DIR
 	default "dell/precision_m4800_3dfx"
 
 config MAINBOARD_PART_NUMBER
-	default "Precision M4800 3dfx Edition"
+	default "Precision M4800 Intel HD"
 
 config USBDEBUG_HCD_INDEX
 	default 2

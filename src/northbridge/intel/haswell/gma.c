@@ -2,6 +2,7 @@
 
 #include <commonlib/helpers.h>
 #include <arch/io.h>
+#include <acpi/acpigen.h>
 #include <device/mmio.h>
 #include <device/pci_ops.h>
 #include <console/console.h>
@@ -455,9 +456,41 @@ static void gma_func0_init(struct device *dev)
 	gma_enable_swsci();
 }
 
+/* Emit a literal region base. Windows 98 CONFIGMG fails while enumerating
+ * a GFRG whose offset expression reads the graphics PCI configuration BAR.
+ */
+static bool write_backlight_region(const struct device *dev)
+{
+	const unsigned int length = 0x400000;
+	const struct resource *bar = probe_resource(dev, PCI_BASE_ADDRESS_0);
+	if (!bar || !(bar->flags & IORESOURCE_MEM) || !bar->base ||
+	    bar->size < length || bar->base > UINT32_MAX - (length - 1)) {
+		printk(BIOS_ERR, "GMA: invalid backlight MMIO resource\n");
+		return false;
+	}
+
+	const struct opregion region = OPREGION("GFRG", SYSTEMMEMORY, bar->base, length);
+	const struct fieldlist fields[] = {
+		FIELDLIST_OFFSET(CONFIG_INTEL_GMA_BCLV_OFFSET),
+		FIELDLIST_NAMESTR("BCLV", CONFIG_INTEL_GMA_BCLV_WIDTH),
+		FIELDLIST_OFFSET(CONFIG_INTEL_GMA_BCLM_OFFSET),
+		FIELDLIST_NAMESTR("BCLM", CONFIG_INTEL_GMA_BCLM_WIDTH),
+	};
+	acpigen_write_scope("\\_SB.PCI0.GFX0");
+	acpigen_write_opregion(&region);
+	acpigen_write_field("GFRG", fields, ARRAY_SIZE(fields),
+			    FIELD_DWORDACC | FIELD_NOLOCK | FIELD_PRESERVE);
+	acpigen_pop_len();
+	return true;
+}
+
 static void gma_generate_ssdt(const struct device *dev)
 {
 	const struct northbridge_intel_haswell_config *chip = dev->chip_info;
+
+	if (CONFIG(BOARD_DELL_PRECISION_M4800_3DFX) && CONFIG(ONBOARD_VGA_IS_PRIMARY) &&
+	    !write_backlight_region(dev))
+		return;
 
 	drivers_intel_gma_displays_ssdt_generate(&chip->gfx);
 }

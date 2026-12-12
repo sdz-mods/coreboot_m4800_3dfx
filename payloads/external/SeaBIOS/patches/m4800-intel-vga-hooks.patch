@@ -1,0 +1,48 @@
+--- a/src/vgahooks.c
++++ b/src/vgahooks.c
+@@ -177,6 +177,7 @@
+  ****************************************************************/
+ 
+ u8 IntelDisplayType VARFSEG, IntelDisplayId VARFSEG;
++u8 IntelM4800 VARFSEG;
+ 
+ static void
+ intel_155f35(struct bregs *regs)
+@@ -189,6 +190,12 @@
+ static void
+ intel_155f40(struct bregs *regs)
+ {
++    if (GET_GLOBAL(IntelM4800)) {
++        // Let the Intel ROM use its machine-specific VBT panel selection.
++        // Do not override it with SeaBIOS's generic hard-coded panel ID.
++        handle_155fXX(regs);
++        return;
++    }
+     regs->ax = 0x005f;
+     regs->cl = GET_GLOBAL(IntelDisplayId);
+     set_success(regs);
+@@ -209,6 +216,16 @@
+     case 0x35: intel_155f35(regs); break;
+     case 0x40: intel_155f40(regs); break;
+     case 0x50: intel_155f50(regs); break;
++    case 0x51:
++        if (GET_GLOBAL(IntelM4800)) {
++            // M4800 internal display is attached to the integrated eDP port.
++            regs->ax = 0x005f;
++            regs->cx = 3;
++            set_success(regs);
++        } else {
++            handle_155fXX(regs);
++        }
++        break;
+     default:   handle_155fXX(regs); break;
+     }
+ }
+@@ -230,6 +247,7 @@
+ 
+     IntelDisplayType = BOOT_DISPLAY_DEFAULT;
+     IntelDisplayId = 3;
++    IntelM4800 = strcmp(CBpart, "Precision M4800 Intel HD") == 0;
+ }
+ 
+ static void

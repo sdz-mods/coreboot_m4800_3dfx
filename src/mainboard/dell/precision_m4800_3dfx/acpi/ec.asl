@@ -157,6 +157,19 @@
                 }
             }
 
+            /* Dell uses query 0x66 for its EC event bitmap. */
+            Method (_Q66, 0, Serialized)
+            {
+                /* Follow the OEM read order for both event words. */
+                Local0 = ECR2 (0x07)
+                ECR2 (0x0B)
+
+                If ((Local0 & 0x04))
+                {
+                    Notify (\_SB.LID0, 0x80)
+                }
+            }
+
             Method (ECR2, 1, NotSerialized)
             {
                 Local0 = ECR1 (Arg0)

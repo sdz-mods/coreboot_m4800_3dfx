@@ -13,6 +13,11 @@ Scope (GFX0)
 		ASLS, 32,
 	}
 
+#if CONFIG(BOARD_DELL_PRECISION_M4800_3DFX)
+	/* Haswell emits these backlight fields using the assigned MMIO BAR. */
+	External (BCLV, FieldUnitObj)
+	External (BCLM, FieldUnitObj)
+#else
 	OperationRegion (GFRG, SystemMemory, BAR0 & 0xfffffffffffffff0, 0x400000)
 	Field (GFRG, DWordAcc, NoLock, Preserve)
 	{
@@ -24,6 +29,8 @@ Scope (GFX0)
 		Offset (CONFIG_INTEL_GMA_BCLM_OFFSET),
 		BCLM, CONFIG_INTEL_GMA_BCLM_WIDTH
 	}
+
+#endif
 
 #include "configure_brightness_levels.asl"
 #include "common.asl"

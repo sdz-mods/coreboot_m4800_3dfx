@@ -15,10 +15,10 @@ Device (MCHC)
 	{
 		Offset (0x70),	// ME Base Address
 		MEBA, 64,
-		Offset (0xA0),	// Top of Lower Usable DRAM
-		TLUD, 32,
-		Offset (0xA4),	// Top of Memory
-		TOM, 32
+		Offset (0xA0),	// Top of Memory
+		TOM, 64,
+		Offset (0xBC),	// Top of Lower Usable DRAM
+		TLUD, 32
 	}
 }
 
@@ -42,6 +42,18 @@ Name (MCRS, ResourceTemplate ()
 	WordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
 			0x0000, 0xA000, 0xFFFF, 0x0000, 0x6000)
 
+#if CONFIG(ONBOARD_VGA_IS_PRIMARY)
+	/* VGA legacy aperture and the actual PCI hole below ECAM. The IGD
+	 * aperture alone is 256 MiB: the 3dfx-only 128 MiB prefetch window
+	 * cannot describe it. A single memory window accepts either BAR type.
+	 */
+	DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
+			NonCacheable, ReadWrite,
+			0, 0xA0000, 0xBFFFF, 0, 0x20000)
+	DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
+			NonCacheable, ReadWrite,
+			0, 0, 0, 0, 0, , , PM01)
+#else
 	/* One contiguous 256 MB non-prefetchable window */
 	DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
 			NonCacheable, ReadWrite,
@@ -53,10 +65,19 @@ Name (MCRS, ResourceTemplate ()
 			Prefetchable, ReadWrite,
 			0x00000000, 0xD8000000, 0xDFFFFFFF,
 			0x00000000, 0x08000000)
+#endif
 })
 
 Method (_CRS, 0, Serialized)
 {
+#if CONFIG(ONBOARD_VGA_IS_PRIMARY)
+	CreateDwordField (MCRS, ^PM01._MIN, PMIN)
+	CreateDwordField (MCRS, ^PM01._MAX, PMAX)
+	CreateDwordField (MCRS, ^PM01._LEN, PLEN)
+	PMIN = ^MCHC.TLUD & 0xFFF00000
+	PMAX = CONFIG_ECAM_MMCONF_BASE_ADDRESS - 1
+	PLEN = PMAX - PMIN + 1
+#endif
 	Return (MCRS)
 }
 
@@ -103,3 +124,11 @@ Device (PDRC)
 /* PCI Express Graphics */
 #include "peg.asl"
 #endif
+
+/* Integrated graphics and display audio, as in upstream Haswell ACPI. */
+#include <drivers/intel/gma/acpi/gfx.asl>
+
+Device (HDAU)
+{
+	Name (_ADR, 0x00030000)
+}

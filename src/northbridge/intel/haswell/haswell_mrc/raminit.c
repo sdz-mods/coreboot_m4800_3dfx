@@ -28,7 +28,8 @@
 
 #include "pei_data.h"
 
-#define MRC_CACHE_VERSION 1
+/* Cache data is specific to the PCI hole and the graphics reservation. */
+#define MRC_CACHE_VERSION (CONFIG(M4800_IGD_64M) ? 2122 : 2120)
 
 static void save_mrc_data(struct pei_data *pei_data)
 {

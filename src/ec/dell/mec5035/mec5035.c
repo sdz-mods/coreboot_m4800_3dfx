@@ -118,24 +118,24 @@ static void mec5035_gpio_set(u8 gpio, u8 value)
 }
 
 /*
- * The analog VGA connector is fed through a 2:1 mux controlled by three EC
- * GPIOs (reached via CMD_GPIO_CTRL). They select the source GPU and the
- * destination connector:
+ * These are EC command selectors, not physical GPIO numbers. On the OEM
+ * M4800 with an LVDS panel behind an eDP-to-LVDS converter, selector 1 = 1
+ * enables the panel colour test. With that disabled, selector 10 = 0 and
+ * selector 11 = 1 restore the internal panel and laptop VGA on the iGPU.
+ * Selector 10 = 1 is also required for reliable VGA EDID on this machine.
+ * Do not invert the old 3dfx settings based on the former GPIO labels.
  *
- *   gpio 1  DGPU_SELECT#  0 = discrete GPU,             1 = integrated GPU
- *   gpio 10 EDID_SELECT#  0 = discrete GPU,             1 = integrated GPU
- *   gpio 11 CRT_SWITCH    0 = motherboard (laptop) VGA, 1 = docking VGA
- *
- * Driving DGPU_SELECT# and EDID_SELECT# to 0 selects the discrete GPU. The
- * CRT_SWITCH GPIO then chooses the laptop VGA connector or docking VGA. The
- * EC numbers these GPIOs from its own table (like the radio devices), so the
- * indices were determined empirically, not from the pin names on the schematic.
+ * Keep the existing discrete-card sequence and setup option unchanged;
+ * its selector-to-signal mapping needs separate hardware verification.
  */
-static void mec5035_set_vga_mux_discrete(enum ec_vga_mux_target target)
+static void mec5035_set_display_routing(enum ec_vga_mux_target target)
 {
-	mec5035_gpio_set(1, 0);		/* DGPU_SELECT# -> discrete   */
-	mec5035_gpio_set(10, 0);	/* EDID_SELECT# -> discrete   */
-	mec5035_gpio_set(11, target);	/* CRT_SWITCH */
+	mec5035_gpio_set(1, 0);  /* Disable panel colour test. */
+	mec5035_gpio_set(10, CONFIG(ONBOARD_VGA_IS_PRIMARY) ? 1 : 0);
+	if (CONFIG(ONBOARD_VGA_IS_PRIMARY))
+		mec5035_gpio_set(11, 1);
+	else
+		mec5035_gpio_set(11, target);
 }
 
 /*
@@ -326,7 +326,7 @@ static void mec5035_init(struct device *dev)
 	mec5035_power_button_route(HOST);
 	mec5035_mute_ctrl(UNMUTE);
 
-	mec5035_set_vga_mux_discrete(get_uint_option("vga_mux", VGA_MUX_CONNECTOR));
+	mec5035_set_display_routing(get_uint_option("vga_mux", VGA_MUX_CONNECTOR));
 
 	pc_keyboard_init(NO_AUX_DEVICE);
 

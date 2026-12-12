@@ -10,28 +10,7 @@
 	Device (BOX3)
 	{
 		Name (_ADR, 0)
-		/*
-		 * Only cover MBOX3 since Windows 10/11 doesn't like
-		 * when the full (MBOX4/MBOX5 as well) OpRegion is covered.
-		 */
-		OperationRegion (OPRG, SystemMemory, ASLS, 0x400)
-		Field (OPRG, DWordAcc, NoLock, Preserve)
-		{
-			// OpRegion Header
-			Offset (0x58),
-			MBOX, 32,
 
-			// Mailbox 3
-			Offset (0x300),
-			ARDY, 1,	/* Offset 0   Driver readiness */
-			, 31,
-			ASLC, 32,	/* Offset 4   ASLE interrupt command / status */
-			TCHE, 32,	/* Offset 8   Technology enabled indicator */
-			ALSI, 32,	/* Offset 12  Current ALS illuminance reading */
-			BCLP, 32,	/* Offset 16  Backlight britness to set */
-			PFIT, 32,	/* Offset 20  Panel fitting Request */
-			CBLV, 32,	/* Offset 24  Brightness Current State */
-		}
 
 		/*
 		 * Request back-light brightness change through mailbox 3
@@ -48,6 +27,29 @@
 			If (ASLS == 0)
 			{
 				Return (Ones)
+			}
+			/* Resolve the mailbox after the PCI interface is available. */
+			/*
+			 * Only cover MBOX3 since Windows 10/11 doesn't like
+			 * when the full (MBOX4/MBOX5 as well) OpRegion is covered.
+			 */
+			OperationRegion (OPRG, SystemMemory, ASLS, 0x400)
+			Field (OPRG, DWordAcc, NoLock, Preserve)
+			{
+				// OpRegion Header
+				Offset (0x58),
+				MBOX, 32,
+
+				// Mailbox 3
+				Offset (0x300),
+				ARDY, 1,	/* Offset 0   Driver readiness */
+				, 31,
+				ASLC, 32,	/* Offset 4   ASLE interrupt command / status */
+				TCHE, 32,	/* Offset 8   Technology enabled indicator */
+				ALSI, 32,	/* Offset 12  Current ALS illuminance reading */
+				BCLP, 32,	/* Offset 16  Backlight britness to set */
+				PFIT, 32,	/* Offset 20  Panel fitting Request */
+				CBLV, 32,	/* Offset 24  Brightness Current State */
 			}
 			If ((MBOX & 4) == 0)
 			{

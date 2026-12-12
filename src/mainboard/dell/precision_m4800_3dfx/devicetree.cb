@@ -12,8 +12,20 @@ chip northbridge/intel/haswell
 		subsystemid 0x1028 0x05cc inherit
 		device pci 00.0 on end # Mobile Host bridge
 		device pci 01.0 on end # PCIe Bridge for discrete graphics
-		device pci 02.0 off end # Internal graphics VGA controller
-		device pci 03.0 off end # Mini-HD audio
+		device pci 02.0 on # Internal graphics VGA controller
+			register "gfx" = "GMA_STATIC_DISPLAYS(0)"
+			register "gpu_ddi_e_connected" = "1"
+			register "gpu_dp_d_hotplug" = "4"
+			register "panel_cfg" = "{
+				.up_delay_ms = 200,
+				.down_delay_ms = 50,
+				.cycle_delay_ms = 500,
+				.backlight_on_delay_ms = 1,
+				.backlight_off_delay_ms = 1,
+				.backlight_pwm_hz = 220,
+			}"
+		end
+		device pci 03.0 on end # Mini-HD audio
 		chip southbridge/intel/lynxpoint # Intel Series 8 Lynx Point PCH
 			register "docking_supported" = "1"
 			register "gen1_dec" = "0x007c0681"

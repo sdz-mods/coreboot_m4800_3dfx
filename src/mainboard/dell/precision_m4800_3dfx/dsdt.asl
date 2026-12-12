@@ -14,6 +14,7 @@ DefinitionBlock(
 {
 	#include <acpi/dsdt_top.asl>
 	#include "acpi/platform.asl"
+	#include "acpi/lid.asl"
 	#include <cpu/intel/common/acpi/cpu.asl>
 	#include <southbridge/intel/common/acpi/platform.asl>
 	/* global NVS and variables. */
@@ -23,6 +24,9 @@ DefinitionBlock(
 	Device (\_SB.PCI0)
 	{
 		#include <northbridge/intel/haswell/acpi/hostbridge.asl>
+#if CONFIG(ONBOARD_VGA_IS_PRIMARY)
+		#include <drivers/intel/gma/acpi/default_brightness_levels.asl>
+#endif
 		#include <southbridge/intel/lynxpoint/acpi/pch.asl>
 	}
 }
