@@ -1,8 +1,12 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..76ca00fd 100644
+index 1effd802..edc91588 100644
 --- a/src/boot.c
 +++ b/src/boot.c
-@@ -8,9 +8,12 @@
+@@ -5,12 +5,16 @@
+ //
+ // This file may be distributed under the terms of the GNU LGPLv3 license.
+ 
++#include "m4800-panel.h"
  #include "block.h" // struct drive_s
  #include "bregs.h" // struct bregs
  #include "config.h" // CONFIG_*
@@ -15,7 +19,7 @@ index 1effd802..76ca00fd 100644
  #include "hw/rtc.h" // rtc_read
  #include "hw/usb.h" // struct usbdevice_s
  #include "list.h" // hlist_node
-@@ -21,6 +24,8 @@
+@@ -21,6 +25,8 @@
  #include "string.h" // memset
  #include "util.h" // irqtimer_calc
  #include "tcgbios.h" // tpm_*
@@ -24,7 +28,7 @@ index 1effd802..76ca00fd 100644
  
  /****************************************************************
   * Helper search functions
-@@ -456,11 +461,83 @@ static int BootRetryTime;
+@@ -456,11 +462,83 @@ static int BootRetryTime;
  static int CheckFloppySig = 1;
  
  #define DEFAULT_PRIO           9999
@@ -109,7 +113,7 @@ index 1effd802..76ca00fd 100644
  
  void
  boot_init(void)
-@@ -487,6 +564,8 @@ boot_init(void)
+@@ -487,6 +565,8 @@ boot_init(void)
              case 4: DefaultBEVPrio = i;    break;
              }
          }
@@ -118,7 +122,7 @@ index 1effd802..76ca00fd 100644
      }
  
      BootRetryTime = romfile_loadint("etc/boot-fail-wait", 60*1000);
-@@ -521,6 +600,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
+@@ -521,6 +601,19 @@ static struct hlist_head BootList VARVERIFY32INIT;
  #define IPL_TYPE_BCV         0x81
  #define IPL_TYPE_HALT        0xf0
  
@@ -138,7 +142,7 @@ index 1effd802..76ca00fd 100644
  static void
  bootentry_add(int type, int prio, u32 data, const char *desc)
  {
-@@ -593,7 +685,12 @@ boot_add_floppy(struct drive_s *drive, const char *desc, int prio)
+@@ -593,7 +686,12 @@ boot_add_floppy(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_hd(struct drive_s *drive, const char *desc, int prio)
  {
@@ -152,7 +156,7 @@ index 1effd802..76ca00fd 100644
                    , (u32)drive, desc);
  }
  
-@@ -618,7 +715,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
+@@ -618,7 +716,7 @@ boot_add_cd(struct drive_s *drive, const char *desc, int prio)
  void
  boot_add_cbfs(void *data, const char *desc, int prio)
  {
@@ -161,7 +165,7 @@ index 1effd802..76ca00fd 100644
  }
  
  
-@@ -681,6 +778,146 @@ get_keystroke(int msec)
+@@ -681,6 +779,151 @@ get_keystroke(int msec)
   ****************************************************************/
  
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -216,7 +220,7 @@ index 1effd802..76ca00fd 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.1"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.2"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -240,8 +244,9 @@ index 1effd802..76ca00fd 100644
 +#define SETUP_MENU_MAIN		1
 +#define SETUP_MENU_ADVANCED	2
 +#define SETUP_MENU_BOOT		3
-+#define SETUP_MENU_SAVE_EXIT	4
-+#define SETUP_MENU_COUNT	5
++#define SETUP_MENU_GRAPHICS	4
++#define SETUP_MENU_SAVE_EXIT	5
++#define SETUP_MENU_COUNT	6
 +
 +#define SETUP_FOCUS_MENU	0
 +#define SETUP_FOCUS_PAGE	1
@@ -302,13 +307,17 @@ index 1effd802..76ca00fd 100644
 +    int selected;
 +};
 +
++static struct {
++    u8 filter, size, selected;
++} PanelSetup;
++
 +struct setup_save_exit_state {
 +    int selected;
 +};
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,187 +927,2509 @@ static const char menuchars[] = {
+@@ -690,187 +933,2581 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1154,6 +1163,15 @@ index 1effd802..76ca00fd 100644
 +}
 +
 +static void
++setup_save_panel(void)
++{
++    u8 policy = panel_encode(PanelSetup.filter, PanelSetup.size);
++    setup_cmos_write(PANEL_CMOS, policy);
++    setup_cmos_write(PANEL_CMOS_CHECK, policy ^ 0xff);
++    setup_cmos_update_checksum();
++}
++
++static void
 +setup_defaults(struct setup_advanced_state *adv, struct setup_boot_state *boot)
 +{
 +    adv->sata_mode = SETUP_SATA_MODE_DEFAULT;
@@ -1186,6 +1204,7 @@ index 1effd802..76ca00fd 100644
 +{
 +    setup_write_advanced(adv);
 +    setup_write_boot(boot);
++    setup_save_panel();
 +    setup_write_datetime(dt);
 +}
 +
@@ -1426,13 +1445,13 @@ index 1effd802..76ca00fd 100644
 +static void
 +setup_draw_tabs(int current_menu, int focus)
 +{
-+    /* 7 tabs, equal text-to-text spacing (4 cols between words), centered */
 +    setup_draw_frame_row(3, SETUP_ATTR_NORMAL);
 +    setup_draw_menu_item(7, " Info ", SETUP_MENU_INFO, current_menu, focus);
 +    setup_draw_menu_item(15, " Main ", SETUP_MENU_MAIN, current_menu, focus);
 +    setup_draw_menu_item(23, " Advanced ", SETUP_MENU_ADVANCED, current_menu, focus);
 +    setup_draw_menu_item(35, " Boot ", SETUP_MENU_BOOT, current_menu, focus);
-+    setup_draw_menu_item(45, " Save & Exit ", SETUP_MENU_SAVE_EXIT, current_menu, focus);
++    setup_draw_menu_item(43, " Graphics ", SETUP_MENU_GRAPHICS, current_menu, focus);
++    setup_draw_menu_item(56, " Save & Exit ", SETUP_MENU_SAVE_EXIT, current_menu, focus);
 +}
 +
 +static void
@@ -1442,6 +1461,26 @@ index 1effd802..76ca00fd 100644
 +
 +    for (row = 5; row <= 22; row++)
 +        setup_draw_frame_row(row, SETUP_ATTR_NORMAL);
++}
++
++static void
++setup_draw_graphics_page(int focus)
++{
++    static const char *const filters[] = {
++        "Firmware default", "Medium", "Sharp (edge enhancement)", "Soft"
++    };
++    static const char *const sizes[] = {
++        "Firmware default", "Centered 1:1", "Preserve aspect", "Fill panel",
++        "Force 4:3 for legacy VGA"
++    };
++    setup_clear_page();
++    setup_draw_value_row(6, "Scaling filter", filters[PanelSetup.filter],
++                         SETUP_ATTR_NORMAL, focus == SETUP_FOCUS_PAGE &&
++                         !PanelSetup.selected ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    setup_draw_value_row(7, "Image size", sizes[PanelSetup.size],
++                         SETUP_ATTR_NORMAL, focus == SETUP_FOCUS_PAGE &&
++                         PanelSetup.selected ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Save  ESC Reboot  Left/Right Change");
 +}
 +
 +static void
@@ -2224,6 +2263,8 @@ index 1effd802..76ca00fd 100644
 +        setup_draw_main_page(dt, focus);
 +    else if (menu == SETUP_MENU_ADVANCED)
 +        setup_draw_advanced_page(adv, focus);
++    else if (menu == SETUP_MENU_GRAPHICS)
++        setup_draw_graphics_page(focus);
 +    else if (menu == SETUP_MENU_BOOT)
 +        setup_draw_boot_page(boot, focus);
 +    else
@@ -2369,6 +2410,14 @@ index 1effd802..76ca00fd 100644
 +                line3 = "Use Auto to avoid a duplicate SD drive in Win98.";
 +                action = "Press F10 to save.";
 +            }
++        } else if (menu == SETUP_MENU_GRAPHICS) {
++            title = PanelSetup.selected ? "Image size" : "Scaling filter";
++            line1 = PanelSetup.selected ? "Center, keep proportions, or fill the panel."
++                : "Sharp enhances edges. Soft smooths them.";
++            line2 = PanelSetup.selected ? "Force 4:3 treats legacy VGA modes as 4:3."
++                : "Firmware default keeps the Intel ROM's filter.";
++            line3 = "Applies to scaled internal-panel BIOS modes.";
++            action = "Save and reboot to apply.";
 +        } else if (menu == SETUP_MENU_SAVE_EXIT) {
 +            title = "Save and Exit";
 +            line1 = "Select an action and press Enter or F10.";
@@ -2417,6 +2466,10 @@ index 1effd802..76ca00fd 100644
 +    boot.usb_fixed_disk = setup_read_usb_fixed_disk();
 +    boot.sd_fixed_disk = setup_read_sd_fixed_disk();
 +    boot.selected = 0;
++    u8 policy = m4800_panel_read_policy();
++    PanelSetup.filter = policy & 3;
++    PanelSetup.size = policy >> 2;
++    PanelSetup.selected = 0;
 +    setup_intel_vbios_version(vbios, sizeof(vbios));
 +    setup_read_datetime(&dt);
 +    setup_battery_init();
@@ -2706,6 +2759,32 @@ index 1effd802..76ca00fd 100644
 +            continue;
 +        }
 +
++        if (menu == SETUP_MENU_GRAPHICS) {
++            setup_clear_message();
++            if (scan_code == SETUP_KEY_UP && !PanelSetup.selected) {
++                focus = SETUP_FOCUS_MENU;
++                setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
++                continue;
++            }
++            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN)
++                PanelSetup.selected ^= 1;
++            else if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS ||
++                     scan_code == SETUP_KEY_RIGHT || scan_code == SETUP_KEY_PLUS ||
++                     scan_code == SETUP_KEY_ENTER) {
++                u8 *value = PanelSetup.selected ? &PanelSetup.size : &PanelSetup.filter;
++                int count = PanelSetup.selected ? SIZE_DOS43 + 1 : FILTER_SOFT + 1;
++                int back = scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS;
++                *value = (*value + (back ? count - 1 : 1)) % count;
++            } else if (scan_code == SETUP_KEY_F9)
++                PanelSetup.filter = PanelSetup.size = 0;
++            else if (scan_code == SETUP_KEY_F10)
++                setup_save_panel();
++            setup_draw_graphics_page(focus);
++            if (scan_code == SETUP_KEY_F10)
++                setup_message("Graphics settings saved. Reboot to apply.");
++            continue;
++        }
++
 +        if (menu == SETUP_MENU_SAVE_EXIT) {
 +            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN) {
 +                if (scan_code == SETUP_KEY_UP && save.selected == 0) {
@@ -2723,6 +2802,7 @@ index 1effd802..76ca00fd 100644
 +            }
 +            if (scan_code == SETUP_KEY_F9) {
 +                setup_defaults(&adv, &boot);
++                PanelSetup.size = PanelSetup.filter = 0;
 +                save.selected = 0;
 +                setup_draw_save_exit_page(&save, focus);
 +                setup_message("Setup defaults loaded. Select save to keep them.");
@@ -2736,6 +2816,7 @@ index 1effd802..76ca00fd 100644
 +                    setup_reboot();
 +                } else if (save.selected == 2) {
 +                    setup_defaults(&adv, &boot);
++                    PanelSetup.size = PanelSetup.filter = 0;
 +                    save.selected = 0;
 +                    setup_draw_save_exit_page(&save, focus);
 +                    setup_message("Setup defaults loaded. Select save to keep them.");

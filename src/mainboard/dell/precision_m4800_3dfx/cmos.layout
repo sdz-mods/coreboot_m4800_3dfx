@@ -47,7 +47,8 @@
 #             4-5    coreboot                  cpu_cores
 #             6      coreboot                  cpu_cache
 #             7      *SeaBIOS*                 SD Card Mapping
-# 49-4f (73-79)      FREE, inside checksum     put new options here
+# 49-4a (73-74)      SeaBIOS Intel panel policy and complementary check byte
+# 4b-4f (75-79)      FREE, inside checksum
 # --- end of the checksummed range (bytes 51-79) ---
 # 50-5f (80-95)      scratch, uncommitted      used by temporary debug
 #                                              counters in the past, so
