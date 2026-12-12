@@ -13,10 +13,10 @@ index d3341870..3b73b39d 100644
      hw/usb-msc.c hw/usb-uas.c hw/blockcmd.c hw/floppy.c hw/ata.c	\
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..c97b65eb
+index 00000000..29bc7264
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,199 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -33,6 +33,7 @@ index 00000000..c97b65eb
 +#define TRANS_EDP_CTL 0x6f400
 +#define TRANS_EDP_HTOTAL 0x6f000
 +#define TRANS_EDP_VTOTAL 0x6f00c
++#define PIPE_CONF_EDP 0x7f008
 +#define PIPE_SRC(p) (0x6001c + 0x1000 * (p))
 +#define TRANS_CTL(p) (0x60400 + 0x1000 * (p))
 +#define PF_CTL(i) (0x68080 + 0x800 * (i))
@@ -48,7 +49,7 @@ index 00000000..c97b65eb
 +m4800_panel_read_policy(void)
 +{
 +    u8 policy = rtc_read(PANEL_CMOS);
-+    if ((policy ^ rtc_read(PANEL_CMOS_CHECK)) != 0xff || (policy >> 2) > SIZE_DOS43)
++    if ((policy ^ rtc_read(PANEL_CMOS_CHECK)) != 0xff || (policy >> 2) > SIZE_INTEGER)
 +        return 0;
 +    return policy;
 +}
@@ -115,7 +116,24 @@ index 00000000..c97b65eb
 +        return;
 +    }
 +    int size = policy >> 2;
-+    if (size != SIZE_DEFAULT) {
++    if (size == SIZE_INTEGER) {
++        u32 scale_x = pw / sw, scale_y = ph / sh;
++        u32 scale = scale_x < scale_y ? scale_x : scale_y;
++        int interlaced = panel_read(port, PIPE_CONF_EDP) & (3U << 21);
++        // Haswell requires an even window height and Y origin for interlace.
++        if (interlaced && (sh & 1) && (scale & 1))
++            scale--;
++        if (!scale)
++            return;
++        u32 w = sw * scale, h = sh * scale;
++        u32 x = (pw - w) / 2, y = (ph - h) / 2;
++        if (x == 1) // PF_WIN_POS forbids X=1. Keep the integer-sized window.
++            x = 0;
++        if (interlaced)
++            y &= ~1U;
++        panel_write(port, PF_POS(fitter), (x << 16) | y);
++        window = (w << 16) | h;
++    } else if (size != SIZE_DEFAULT) {
 +        u32 w = pw, h = ph;
 +        if (size == SIZE_CENTER) {
 +            w = sw;
@@ -200,7 +218,7 @@ index 00000000..c97b65eb
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..ad7cd8b9
+index 00000000..690342cf
 --- /dev/null
 +++ b/src/m4800-panel.h
 @@ -0,0 +1,19 @@
@@ -213,7 +231,7 @@ index 00000000..ad7cd8b9
 +#define PANEL_CMOS_CHECK 74
 +
 +enum panel_filter { FILTER_DEFAULT, FILTER_MEDIUM, FILTER_SHARP, FILTER_SOFT };
-+enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43 };
++enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER };
 +
 +static inline u8 panel_encode(u8 filter, u8 size)
 +{

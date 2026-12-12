@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..691a49fb 100644
+index 1effd802..17bac1d5 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -220,7 +220,7 @@ index 1effd802..691a49fb 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.4"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.5"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -321,7 +321,7 @@ index 1effd802..691a49fb 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,187 +937,2613 @@ static const char menuchars[] = {
+@@ -690,187 +937,2620 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1477,7 +1477,7 @@ index 1effd802..691a49fb 100644
 +    };
 +    static const char *const sizes[] = {
 +        "Firmware default", "Centered 1:1", "Preserve aspect", "Fill panel",
-+        "Force 4:3 for legacy VGA"
++        "Force 4:3 for legacy VGA", "Centered integer"
 +    };
 +    setup_clear_page();
 +    setup_draw_value_row(6, "Scaling filter", filters[PanelSetup.filter],
@@ -2424,6 +2424,13 @@ index 1effd802..691a49fb 100644
 +                line3 = "Use Auto to avoid a duplicate SD drive in Win98.";
 +                action = "Press F10 to save.";
 +            }
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_SIZE
++                   && PanelSetup.size == SIZE_INTEGER) {
++            title = "Centered integer";
++            line1 = "Largest whole-number zoom that fits the panel.";
++            line2 = "Both axes use the same zoom. Borders are centered.";
++            line3 = "The selected scaling filter still applies.";
++            action = "Save and reboot to apply.";
 +        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_MEMORY) {
 +            title = "Graphics memory";
 +            line1 = "System RAM reserved for the Intel HD 4600.";
@@ -2804,7 +2811,7 @@ index 1effd802..691a49fb 100644
 +                     scan_code == SETUP_KEY_RIGHT || scan_code == SETUP_KEY_PLUS ||
 +                     scan_code == SETUP_KEY_ENTER) {
 +                u8 *value = PanelSetup.selected ? &PanelSetup.size : &PanelSetup.filter;
-+                int count = PanelSetup.selected ? SIZE_DOS43 + 1 : FILTER_SOFT + 1;
++                int count = PanelSetup.selected ? SIZE_INTEGER + 1 : FILTER_SOFT + 1;
 +                if (PanelSetup.selected == GRAPHICS_MEMORY) {
 +                    value = &PanelSetup.memory;
 +                    count = ARRAY_SIZE(GraphicsMemoryMiB);
