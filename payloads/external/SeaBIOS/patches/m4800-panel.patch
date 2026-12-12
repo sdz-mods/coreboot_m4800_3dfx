@@ -34,10 +34,10 @@ index 538b316d..98a3320c 100644
      display_uuid();
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..1241fad7
+index 00000000..18022c3a
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,501 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -289,6 +289,197 @@ index 00000000..1241fad7
 +    outl(saved_index, port);
 +}
 +
++#define VGA_CTL 0x41000
++#define PRI_CTL(p) (0x70180 + (p) * 0x1000)
++#define PRI_SURF(p) (0x7019c + (p) * 0x1000)
++#define SPR_CTL(p) (0x70280 + (p) * 0x1000)
++#define CUR_CTL(p) (0x70080 + (p) * 0x1000)
++#define PIPE_CSC_ENABLE (1U << 24)
++#define CSC_BASE(p) (0x49000 + (p) * 0x100)
++#define CSC_MODE 0x28
++#define CSC_WORDS 12
++
++u16 SavedWhiteBalance VARFSEG;
++struct panel_color_state {
++    u32 plane;
++    u32 original[CSC_WORDS];
++    u32 mode;
++    u16 balance;
++    u8 pipe;
++};
++struct panel_color_state PanelColor VARLOW;
++
++u16
++m4800_panel_read_balance(void)
++{
++    u8 rg = rtc_read(PANEL_COLOR_RG), blue = rtc_read(PANEL_COLOR_B);
++    if ((blue >> 4) != PANEL_COLOR_TAG || (blue & 15) > PANEL_COLOR_MAX ||
++        (rg >> 4) > PANEL_COLOR_MAX || (rg & 15) > PANEL_COLOR_MAX)
++        return 0;
++    return rg | ((blue & 15) << 8);
++}
++
++static u32
++color_offset(int i)
++{
++    // Six coefficient words followed by three pre-offsets and three post-offsets.
++    if (i < 6)
++        return 0x10 + 4 * i;
++    if (i < 9)
++        return 0x30 + 4 * (i - 6);
++    return 0x40 + 4 * (i - 9);
++}
++
++static u32
++gain_coefficient(u8 reduction)
++{
++    if (!reduction)
++        return 0x7800; // Haswell representation of exactly 1.0.
++    // 0.50..0.95 use exponent zero and a nine-bit mantissa at bits 11:3.
++    return ((panel_color_percent(reduction) * 512 + 50) / 100) << 3;
++}
++
++static u32
++color_word(u16 balance, int i)
++{
++    if (i == 0)
++        return gain_coefficient(balance & 15) << 16;
++    if (i == 2)
++        return gain_coefficient((balance >> 4) & 15);
++    if (i == 5)
++        return gain_coefficient((balance >> 8) & 15) << 16;
++    return 0;
++}
++
++static int
++color_pipe(u16 port)
++{
++    u32 edp = panel_read(port, TRANS_EDP_CTL);
++    int input = (edp >> 12) & 7;
++    if (!(edp & ENABLE) || (input && (input < 4 || input > 6)))
++        return -1;
++    int pipe = input ? input - 4 : 0;
++    if (panel_read(port, TRANS_CTL(pipe)) & ENABLE)
++        return -1;
++    return pipe;
++}
++
++static u32
++color_plane(u16 port, int pipe)
++{
++    if (panel_read(port, SPR_CTL(pipe)) & ENABLE)
++        return 0;
++    u32 cursor = panel_read(port, CUR_CTL(pipe));
++    if ((cursor & 0x3f) && (cursor & PIPE_CSC_ENABLE))
++        return 0;
++    u32 primary = panel_read(port, PRI_CTL(pipe));
++    if (!pipe && !(panel_read(port, VGA_CTL) & ENABLE))
++        return (primary & ENABLE) ? 0 : VGA_CTL;
++    return (primary & ENABLE) ? PRI_CTL(pipe) : 0;
++}
++
++static void
++color_enable(u16 port, int pipe, u32 plane, u32 control)
++{
++    panel_write(port, plane, control);
++    if (plane != VGA_CTL) {
++        u32 surface = PRI_SURF(pipe);
++        panel_write(port, surface, panel_read(port, surface));
++    }
++}
++
++static void
++color_release(u16 port)
++{
++    u32 plane = GET_LOW(PanelColor.plane);
++    if (!plane)
++        return;
++    SET_LOW(PanelColor.plane, 0);
++    int pipe = GET_LOW(PanelColor.pipe);
++    // A native driver can take ownership between BIOS calls. Only undo our
++    // transform while the same plane, route, coefficients and mode are active.
++    if (color_pipe(port) != pipe || color_plane(port, pipe) != plane)
++        return;
++    u32 base = CSC_BASE(pipe), mode = GET_LOW(PanelColor.mode);
++    u32 control = panel_read(port, plane);
++    if (!(control & PIPE_CSC_ENABLE) || panel_read(port, base + CSC_MODE) != mode)
++        return;
++    u16 balance = GET_LOW(PanelColor.balance);
++    int i;
++    for (i = 0; i < CSC_WORDS; i++)
++        if (panel_read(port, base + color_offset(i)) != color_word(balance, i))
++            return;
++    color_enable(port, pipe, plane, control & ~PIPE_CSC_ENABLE);
++    for (i = 0; i < CSC_WORDS; i++)
++        panel_write(port, base + color_offset(i), GET_LOW(PanelColor.original[i]));
++    panel_write(port, base + CSC_MODE, mode);
++}
++
++static void
++color_apply(u16 port, u16 balance)
++{
++    int pipe = color_pipe(port);
++    if (pipe < 0)
++        return;
++    u32 plane = color_plane(port, pipe);
++    if (!plane)
++        return;
++    u32 ctl = panel_read(port, plane);
++    if (ctl & PIPE_CSC_ENABLE)
++        return;
++    u32 base = CSC_BASE(pipe), mode = panel_read(port, base + CSC_MODE);
++    SET_LOW(PanelColor.mode, mode);
++    SET_LOW(PanelColor.pipe, pipe);
++    SET_LOW(PanelColor.balance, balance);
++    int i;
++    for (i = 0; i < CSC_WORDS; i++) {
++        u32 reg = base + color_offset(i);
++        SET_LOW(PanelColor.original[i], panel_read(port, reg));
++        panel_write(port, reg, color_word(balance, i));
++    }
++    panel_write(port, base + CSC_MODE, mode);
++    color_enable(port, pipe, plane, ctl | PIPE_CSC_ENABLE);
++    SET_LOW(PanelColor.plane, plane);
++}
++
++static void
++panel_color_update(u16 balance)
++{
++    if (!balance && !GET_LOW(PanelColor.plane))
++        return;
++    u16 port = panel_io_port();
++    if (!port)
++        return;
++    u32 index = inl(port);
++    color_release(port);
++    if (balance)
++        color_apply(port, balance);
++    outl(index, port);
++}
++
++void VISIBLE16
++m4800_color_before_mode(void)
++{
++    panel_color_update(0);
++}
++
++void VISIBLE16
++m4800_color_after_mode(void)
++{
++    panel_color_update(GET_GLOBAL(SavedWhiteBalance));
++}
++
++void
++m4800_panel_preview_balance(u16 balance)
++{
++    if (!CONFIG_COREBOOT || !CBpart || strcmp(CBpart, "Precision M4800 Intel HD"))
++        return;
++    // Setup runs before the BIOS segment is write-protected. Later mode
++    // sets through an already installed hook should use the newly saved gains.
++    SavedWhiteBalance = balance;
++    panel_color_update(balance);
++}
++
 +// The VBIOS has returned, with interrupts disabled by the entry stub. Use
 +// Haswell's indexed graphics I/O BAR to avoid protected-mode transitions.
 +static void
@@ -338,19 +529,22 @@ index 00000000..1241fad7
 +    u8 policy = m4800_panel_read_policy();
 +    struct segoff_s old = GET_IVT(0x10);
 +    u32 handler = ((u32)old.seg << 4) + old.offset;
-+    if (!policy || handler < 0xc0000 || handler >= 0xd0000)
++    u16 balance = m4800_panel_read_balance();
++    if ((!policy && !balance) || handler < 0xc0000 || handler >= 0xd0000)
 +        return;
 +    SavedPanelPolicy = policy;
++    SavedWhiteBalance = balance;
 +    M4800OriginalInt10 = old;
 +    SET_IVT(0x10, FUNC16(entry_m4800_panel));
 +    panel_apply_saved(1);
++    panel_color_update(balance);
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..09415a52
+index 00000000..3a89fe81
 --- /dev/null
 +++ b/src/m4800-panel.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,45 @@
 +#ifndef __M4800_PANEL_H
 +#define __M4800_PANEL_H
 +#include "types.h"
@@ -370,6 +564,19 @@ index 00000000..09415a52
 +
 +u8 m4800_panel_read_brightness(void);
 +void m4800_panel_set_brightness(u8 step);
++
++#define PANEL_COLOR_RG 78
++#define PANEL_COLOR_B 79
++#define PANEL_COLOR_TAG 0xb
++#define PANEL_COLOR_MAX 10
++
++static inline unsigned panel_color_percent(unsigned reduction)
++{
++    return 100 - 5 * reduction;
++}
++
++u16 m4800_panel_read_balance(void);
++void m4800_panel_preview_balance(u16 balance);
 +
 +enum panel_filter { FILTER_DEFAULT, FILTER_MEDIUM, FILTER_SHARP, FILTER_SOFT };
 +enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER, SIZE_INTEGER_DOS43 };
@@ -404,10 +611,10 @@ index 46f93771..dd734f36 100644
          // VGA rom found
          VgaROM = (void*)BUILD_ROM_START;
 diff --git a/src/romlayout.S b/src/romlayout.S
-index c4a4635e..74e55d38 100644
+index c4a4635e..8e89f66c 100644
 --- a/src/romlayout.S
 +++ b/src/romlayout.S
-@@ -414,6 +414,39 @@ __csm_return:
+@@ -414,6 +414,41 @@ __csm_return:
          popfw
          lretw
  
@@ -415,6 +622,7 @@ index c4a4635e..74e55d38 100644
 +// flags to its IRET and preserve its returned flags and registers, including
 +// AX on VBE failure. Other INT 10h services tail-chain without a C call.
 +        .macro M4800_CALL_VBIOS
++        ENTRY m4800_color_before_mode
 +        popfw
 +        pushw %bp
 +        movw %sp, %bp
@@ -441,7 +649,8 @@ index c4a4635e..74e55d38 100644
 +        cmpw $0x004f, %ax
 +        jne 3f
 +        ENTRY m4800_panel_after_vbe
-+3:      popfw
++3:      ENTRY m4800_color_after_mode
++        popfw
 +        lretw $2
 +
  // Serial console "hooked vga" entry point

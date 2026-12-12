@@ -50,7 +50,7 @@
 # 49-4a (73-74)      SeaBIOS Intel panel policy and complementary check byte
 # 4b (75)            coreboot + SeaBIOS        igd_memory (MiB; 0 = build default)
 # 4c-4d (76-77)      SeaBIOS Intel LCD brightness step and complementary check byte
-# 4e-4f (78-79)      FREE, inside checksum
+# 4e-4f (78-79)      SeaBIOS Intel LCD RGB reductions and format tag
 # --- end of the checksummed range (bytes 51-79) ---
 # 50-5f (80-95)      scratch, uncommitted      used by temporary debug
 #                                              counters in the past, so

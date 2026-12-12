@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..836e3331 100644
+index 1effd802..d854949c 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -165,7 +165,7 @@ index 1effd802..836e3331 100644
  }
  
  
-@@ -681,6 +779,155 @@ get_keystroke(int msec)
+@@ -681,6 +779,156 @@ get_keystroke(int msec)
   ****************************************************************/
  
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -220,7 +220,7 @@ index 1effd802..836e3331 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.8"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.9"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -307,12 +307,13 @@ index 1effd802..836e3331 100644
 +    int selected;
 +};
 +
-+enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_BRIGHTNESS, GRAPHICS_MEMORY };
++enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_BRIGHTNESS, GRAPHICS_RED, GRAPHICS_GREEN, GRAPHICS_BLUE, GRAPHICS_MEMORY };
 +#define SETUP_CMOS_IGD_MEMORY 75
 +static const u8 GraphicsMemoryMiB[] = { 0, 32, 64 };
 +
 +static struct {
 +    u8 filter, size, brightness, memory, default_mib, selected;
++    u8 reduction[3];
 +} PanelSetup;
 +
 +struct setup_save_exit_state {
@@ -321,7 +322,7 @@ index 1effd802..836e3331 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,188 +937,2647 @@ static const char menuchars[] = {
+@@ -690,188 +938,2687 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1167,11 +1168,23 @@ index 1effd802..836e3331 100644
 +}
 +
 +static void
++setup_graphics_defaults(void)
++{
++    PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
++    memset(PanelSetup.reduction, 0, sizeof(PanelSetup.reduction));
++}
++
++static void
 +setup_save_panel(void)
 +{
 +    u8 policy = panel_encode(PanelSetup.filter, PanelSetup.size);
 +    setup_cmos_write(PANEL_CMOS, policy);
 +    setup_cmos_write(PANEL_CMOS_CHECK, policy ^ 0xff);
++    u16 balance = PanelSetup.reduction[0] | (PanelSetup.reduction[1] << 4)
++                  | (PanelSetup.reduction[2] << 8);
++    setup_cmos_write(PANEL_COLOR_RG, balance & 0xff);
++    setup_cmos_write(PANEL_COLOR_B, (PANEL_COLOR_TAG << 4) | (balance >> 8));
++    m4800_panel_preview_balance(balance);
 +    setup_cmos_write(PANEL_LIGHT_CMOS, PanelSetup.brightness);
 +    setup_cmos_write(PANEL_LIGHT_CHECK, PanelSetup.brightness ^ 0xff);
 +    m4800_panel_set_brightness(PanelSetup.brightness);
@@ -1495,11 +1508,20 @@ index 1effd802..836e3331 100644
 +    setup_draw_value_row(8, "Panel brightness", light, SETUP_ATTR_NORMAL,
 +                         focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_BRIGHTNESS
 +                         ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    static const char *const labels[] = {"White balance R", "White balance G", "White balance B"};
++    int channel;
++    for (channel = 0; channel < 3; channel++) {
++        char value[12];
++        snprintf(value, sizeof(value), "%u %%", panel_color_percent(PanelSetup.reduction[channel]));
++        setup_draw_value_row(9 + channel, labels[channel], value, SETUP_ATTR_NORMAL,
++                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_RED + channel
++                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    }
 +    if (PanelSetup.default_mib) {
 +        const char *value = PanelSetup.default_mib == 64 ? "Default (64 MiB)" : "Default (32 MiB)";
 +        if (PanelSetup.memory)
 +            value = GraphicsMemoryMiB[PanelSetup.memory] == 64 ? "64 MiB" : "32 MiB";
-+        setup_draw_value_row(9, "Graphics memory", value, SETUP_ATTR_NORMAL,
++        setup_draw_value_row(12, "Graphics memory", value, SETUP_ATTR_NORMAL,
 +                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_MEMORY
 +                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    }
@@ -2451,6 +2473,13 @@ index 1effd802..836e3331 100644
 +            title = "Panel brightness";
 +            line1 = "Adjust the internal LCD backlight from 10% to 100%.";
 +            line2 = "F10 saves and applies. Default uses the firmware level.";
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected >= GRAPHICS_RED
++                   && PanelSetup.selected <= GRAPHICS_BLUE) {
++            title = "Panel white balance";
++            line1 = "Adjust red, green or blue from 50% to 100%.";
++            line2 = "All three at 100% gives the original colors.";
++            line3 = "Applies to the internal LCD on its own display pipe.";
++            action = "F10 saves and applies.";
 +        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_MEMORY) {
 +            title = "Graphics memory";
 +            line1 = "System RAM reserved for the Intel HD 4600.";
@@ -2517,6 +2546,10 @@ index 1effd802..836e3331 100644
 +    PanelSetup.filter = policy & 3;
 +    PanelSetup.size = policy >> 2;
 +    PanelSetup.brightness = m4800_panel_read_brightness();
++    u16 balance = m4800_panel_read_balance();
++    int channel;
++    for (channel = 0; channel < 3; channel++)
++        PanelSetup.reduction[channel] = (balance >> (4 * channel)) & 15;
 +    u32 default_mib = romfile_loadint("etc/m4800-igd-default", 0);
 +    PanelSetup.default_mib = default_mib == 32 || default_mib == 64 ? default_mib : 0;
 +    PanelSetup.memory = 0;
@@ -2826,7 +2859,7 @@ index 1effd802..836e3331 100644
 +            if (scan_code == SETUP_KEY_UP)
 +                PanelSetup.selected--;
 +            else if (scan_code == SETUP_KEY_DOWN) {
-+                int last = PanelSetup.default_mib ? GRAPHICS_MEMORY : GRAPHICS_BRIGHTNESS;
++                int last = PanelSetup.default_mib ? GRAPHICS_MEMORY : GRAPHICS_BLUE;
 +                PanelSetup.selected = PanelSetup.selected == last ? GRAPHICS_FILTER : PanelSetup.selected + 1;
 +            } else if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS ||
 +                     scan_code == SETUP_KEY_RIGHT || scan_code == SETUP_KEY_PLUS ||
@@ -2841,14 +2874,22 @@ index 1effd802..836e3331 100644
 +                    count = ARRAY_SIZE(GraphicsMemoryMiB);
 +                }
 +                int back = scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS;
-+                *value = (*value + (back ? count - 1 : 1)) % count;
++                if (PanelSetup.selected >= GRAPHICS_RED && PanelSetup.selected <= GRAPHICS_BLUE) {
++                    u8 *reduction = &PanelSetup.reduction[PanelSetup.selected - GRAPHICS_RED];
++                    if (back && *reduction < PANEL_COLOR_MAX)
++                        (*reduction)++;
++                    else if (!back && *reduction)
++                        (*reduction)--;
++                } else {
++                    *value = (*value + (back ? count - 1 : 1)) % count;
++                }
 +            } else if (scan_code == SETUP_KEY_F9)
-+                PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
++                setup_graphics_defaults();
 +            else if (scan_code == SETUP_KEY_F10)
 +                setup_save_panel();
 +            setup_draw_graphics_page(focus);
 +            if (scan_code == SETUP_KEY_F10)
-+                setup_message("Graphics saved. Backlight applied; reboot for other changes.");
++                setup_message("Graphics saved. Panel colors and backlight applied.");
 +            continue;
 +        }
 +
@@ -2869,7 +2910,7 @@ index 1effd802..836e3331 100644
 +            }
 +            if (scan_code == SETUP_KEY_F9) {
 +                setup_defaults(&adv, &boot);
-+                PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
++                setup_graphics_defaults();
 +                save.selected = 0;
 +                setup_draw_save_exit_page(&save, focus);
 +                setup_message("Setup defaults loaded. Select save to keep them.");
@@ -2883,7 +2924,7 @@ index 1effd802..836e3331 100644
 +                    setup_reboot();
 +                } else if (save.selected == 2) {
 +                    setup_defaults(&adv, &boot);
-+                    PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
++                    setup_graphics_defaults();
 +                    save.selected = 0;
 +                    setup_draw_save_exit_page(&save, focus);
 +                    setup_message("Setup defaults loaded. Select save to keep them.");
@@ -3117,7 +3158,7 @@ index 1effd802..836e3331 100644
  }
  
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +3652,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +3693,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
@@ -3127,7 +3168,7 @@ index 1effd802..836e3331 100644
  }
  
  // Boot from a BEV entry on an optionrom.
-@@ -1028,6 +3736,7 @@ void VISIBLE32FLAT
+@@ -1028,6 +3777,7 @@ void VISIBLE32FLAT
  handle_18(void)
  {
      debug_enter(NULL, DEBUG_HDL_18);
@@ -3135,7 +3176,7 @@ index 1effd802..836e3331 100644
      int seq = BootSequence + 1;
      BootSequence = seq;
      do_boot(seq);
-@@ -1038,6 +3747,7 @@ void VISIBLE32FLAT
+@@ -1038,6 +3788,7 @@ void VISIBLE32FLAT
  handle_19(void)
  {
      debug_enter(NULL, DEBUG_HDL_19);
