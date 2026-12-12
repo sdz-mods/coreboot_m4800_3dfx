@@ -13,10 +13,10 @@ index d3341870..3b73b39d 100644
      hw/usb-msc.c hw/usb-uas.c hw/blockcmd.c hw/floppy.c hw/ata.c	\
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..29bc7264
+index 00000000..72e28c49
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,232 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -49,7 +49,7 @@ index 00000000..29bc7264
 +m4800_panel_read_policy(void)
 +{
 +    u8 policy = rtc_read(PANEL_CMOS);
-+    if ((policy ^ rtc_read(PANEL_CMOS_CHECK)) != 0xff || (policy >> 2) > SIZE_INTEGER)
++    if ((policy ^ rtc_read(PANEL_CMOS_CHECK)) != 0xff || (policy >> 2) > SIZE_INTEGER_DOS43)
 +        return 0;
 +    return policy;
 +}
@@ -66,6 +66,29 @@ index 00000000..29bc7264
 +{
 +    outl(reg, port);
 +    outl(value, port + 4);
++}
++
++// Prefer an exact integer zoom on both axes. If that cannot fit, keep the
++// largest integer horizontal zoom and use the exact 4:3 height.
++static void
++integer_dos_window(u32 sw, u32 sh, u32 pw, u32 ph, int interlaced,
++                   u32 *width, u32 *height)
++{
++    *width = *height = 0;
++    for (u32 zoom = pw / sw; zoom; zoom--) {
++        u32 w = sw * zoom;
++        if (w % 4)
++            continue;
++        u32 h = w / 4 * 3;
++        if (h > ph || h < sh || (interlaced && (h & 1)))
++            continue;
++        if (!*width || h % sh == 0) {
++            *width = w;
++            *height = h;
++            if (h % sh == 0)
++                return;
++        }
++    }
 +}
 +
 +static void
@@ -116,16 +139,26 @@ index 00000000..29bc7264
 +        return;
 +    }
 +    int size = policy >> 2;
-+    if (size == SIZE_INTEGER) {
-+        u32 scale_x = pw / sw, scale_y = ph / sh;
-+        u32 scale = scale_x < scale_y ? scale_x : scale_y;
++    if (size == SIZE_INTEGER || size == SIZE_INTEGER_DOS43) {
 +        int interlaced = panel_read(port, PIPE_CONF_EDP) & (3U << 21);
-+        // Haswell requires an even window height and Y origin for interlace.
-+        if (interlaced && (sh & 1) && (scale & 1))
-+            scale--;
-+        if (!scale)
-+            return;
-+        u32 w = sw * scale, h = sh * scale;
++        // DOS extenders can also request these common VGA geometries via VBE.
++        int dos_mode = legacy || (sw == 320 && sh == 200) || (sw == 640 && sh == 400);
++        u32 w, h;
++        if (size == SIZE_INTEGER_DOS43 && dos_mode) {
++            integer_dos_window(sw, sh, pw, ph, interlaced, &w, &h);
++            if (!w)
++                return;
++        } else {
++            u32 scale_x = pw / sw, scale_y = ph / sh;
++            u32 scale = scale_x < scale_y ? scale_x : scale_y;
++            // Haswell requires an even window height and Y origin for interlace.
++            if (interlaced && (sh & 1) && (scale & 1))
++                scale--;
++            if (!scale)
++                return;
++            w = sw * scale;
++            h = sh * scale;
++        }
 +        u32 x = (pw - w) / 2, y = (ph - h) / 2;
 +        if (x == 1) // PF_WIN_POS forbids X=1. Keep the integer-sized window.
 +            x = 0;
@@ -218,7 +251,7 @@ index 00000000..29bc7264
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..690342cf
+index 00000000..4105361b
 --- /dev/null
 +++ b/src/m4800-panel.h
 @@ -0,0 +1,19 @@
@@ -231,7 +264,7 @@ index 00000000..690342cf
 +#define PANEL_CMOS_CHECK 74
 +
 +enum panel_filter { FILTER_DEFAULT, FILTER_MEDIUM, FILTER_SHARP, FILTER_SOFT };
-+enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER };
++enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER, SIZE_INTEGER_DOS43 };
 +
 +static inline u8 panel_encode(u8 filter, u8 size)
 +{
