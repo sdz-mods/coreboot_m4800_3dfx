@@ -29,12 +29,20 @@
 #include "pei_data.h"
 
 /* Cache data is specific to the PCI hole and the graphics reservation. */
-#define MRC_CACHE_VERSION (CONFIG(M4800_IGD_64M) ? 2122 : 2120)
+static unsigned int training_cache_version(const struct pei_data *pei)
+{
+#if CONFIG(M4800_IGD_MEMORY_SETUP)
+	return pei->igd_stolen_units == 2 ? 2124 : 2123;
+#else
+	return CONFIG(M4800_IGD_64M) ? 2122 : 2120;
+#endif
+}
 
 static void save_mrc_data(struct pei_data *pei_data)
 {
 	/* Save the MRC S3 restore data to cbmem */
-	mrc_cache_stash_data(MRC_TRAINING_DATA, MRC_CACHE_VERSION, pei_data->mrc_output,
+	mrc_cache_stash_data(MRC_TRAINING_DATA, training_cache_version(pei_data),
+			     pei_data->mrc_output,
 			     pei_data->mrc_output_len);
 }
 
@@ -48,7 +56,7 @@ static void prepare_mrc_cache(struct pei_data *pei_data)
 
 	pei_data->mrc_input =
 		mrc_cache_current_mmap_leak(MRC_TRAINING_DATA,
-					    MRC_CACHE_VERSION,
+					    training_cache_version(pei_data),
 					    &mrc_size);
 	if (!pei_data->mrc_input)
 		/* Error message printed in find_current_mrc_cache */
@@ -368,6 +376,16 @@ void perform_raminit(const int s3resume)
 		.max_ddr3_freq		= 1600,
 		.usb_xhci_on_resume	= cfg->usb_xhci_on_resume,
 	};
+
+#if CONFIG(M4800_IGD_MEMORY_SETUP)
+	/* Read back the choice programmed by haswell_setup_igd(). The PEI image
+	 * and training cache must both use this exact reservation. */
+	_Static_assert(offsetof(struct pei_data, igd_stolen_units) == 0x4e6,
+		       "M4800 MRC graphics policy offset changed");
+	pei_data.igd_stolen_units = (pci_read_config16(HOST_BRIDGE, GGC) >> 3) & 0x1f;
+	if (pei_data.igd_stolen_units != 1 && pei_data.igd_stolen_units != 2)
+		die("Unexpected M4800 IGD reservation before MRC");
+#endif
 
 	for (size_t i = 0; i < ARRAY_SIZE(mainboard_usb2_ports); i++) {
 		/* If a port is not enabled, skip it */

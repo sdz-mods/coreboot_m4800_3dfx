@@ -23,3 +23,4 @@ cpu_clock_cap=Off
 hyperthreading=Enable
 cpu_cores=All
 cpu_cache=Enable
+igd_memory=Firmware_default

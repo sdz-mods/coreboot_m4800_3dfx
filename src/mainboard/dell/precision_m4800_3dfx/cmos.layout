@@ -48,7 +48,8 @@
 #             6      coreboot                  cpu_cache
 #             7      *SeaBIOS*                 SD Card Mapping
 # 49-4a (73-74)      SeaBIOS Intel panel policy and complementary check byte
-# 4b-4f (75-79)      FREE, inside checksum
+# 4b (75)            coreboot + SeaBIOS        igd_memory (MiB; 0 = build default)
+# 4c-4f (76-79)      FREE, inside checksum
 # --- end of the checksummed range (bytes 51-79) ---
 # 50-5f (80-95)      scratch, uncommitted      used by temporary debug
 #                                              counters in the past, so
@@ -138,6 +139,7 @@ entries
 579	1	e	1	hyperthreading
 580	2	e	24	cpu_cores
 582	1	e	1	cpu_cache
+600	8	e	25	igd_memory
 
 # SeaBIOS-only setup bits (not coreboot options, so not declared as entries):
 # byte 51 bit 3 (offset 411) = USB Disk Mapping, byte 72 bit 7 (offset 583) =
@@ -203,6 +205,9 @@ enumerations
 24	0	All
 24	1	1_core
 24	2	2_cores
+25	0	Firmware_default
+25	32	32_MiB
+25	64	64_MiB
 
 
 # -----------------------------------------------------------------

@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..99babacf 100644
+index 1effd802..691a49fb 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -165,7 +165,7 @@ index 1effd802..99babacf 100644
  }
  
  
-@@ -681,6 +779,151 @@ get_keystroke(int msec)
+@@ -681,6 +779,155 @@ get_keystroke(int msec)
   ****************************************************************/
  
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -220,7 +220,7 @@ index 1effd802..99babacf 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.3"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.4"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -307,8 +307,12 @@ index 1effd802..99babacf 100644
 +    int selected;
 +};
 +
++enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_MEMORY };
++#define SETUP_CMOS_IGD_MEMORY 75
++static const u8 GraphicsMemoryMiB[] = { 0, 32, 64 };
++
 +static struct {
-+    u8 filter, size, selected;
++    u8 filter, size, memory, default_mib, selected;
 +} PanelSetup;
 +
 +struct setup_save_exit_state {
@@ -317,7 +321,7 @@ index 1effd802..99babacf 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,187 +933,2581 @@ static const char menuchars[] = {
+@@ -690,187 +937,2613 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1168,6 +1172,8 @@ index 1effd802..99babacf 100644
 +    u8 policy = panel_encode(PanelSetup.filter, PanelSetup.size);
 +    setup_cmos_write(PANEL_CMOS, policy);
 +    setup_cmos_write(PANEL_CMOS_CHECK, policy ^ 0xff);
++    if (PanelSetup.default_mib)
++        setup_cmos_write(SETUP_CMOS_IGD_MEMORY, GraphicsMemoryMiB[PanelSetup.memory]);
 +    setup_cmos_update_checksum();
 +}
 +
@@ -1476,10 +1482,18 @@ index 1effd802..99babacf 100644
 +    setup_clear_page();
 +    setup_draw_value_row(6, "Scaling filter", filters[PanelSetup.filter],
 +                         SETUP_ATTR_NORMAL, focus == SETUP_FOCUS_PAGE &&
-+                         !PanelSetup.selected ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++                         PanelSetup.selected == GRAPHICS_FILTER ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    setup_draw_value_row(7, "Image size", sizes[PanelSetup.size],
 +                         SETUP_ATTR_NORMAL, focus == SETUP_FOCUS_PAGE &&
-+                         PanelSetup.selected ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++                         PanelSetup.selected == GRAPHICS_SIZE ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    if (PanelSetup.default_mib) {
++        const char *value = PanelSetup.default_mib == 64 ? "Default (64 MiB)" : "Default (32 MiB)";
++        if (PanelSetup.memory)
++            value = GraphicsMemoryMiB[PanelSetup.memory] == 64 ? "64 MiB" : "32 MiB";
++        setup_draw_value_row(8, "Graphics memory", value, SETUP_ATTR_NORMAL,
++                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_MEMORY
++                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    }
 +    setup_footer("F1 Help  Tab Menu  F9 Defaults  F10 Save  ESC Reboot  Left/Right Change");
 +}
 +
@@ -2410,6 +2424,12 @@ index 1effd802..99babacf 100644
 +                line3 = "Use Auto to avoid a duplicate SD drive in Win98.";
 +                action = "Press F10 to save.";
 +            }
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_MEMORY) {
++            title = "Graphics memory";
++            line1 = "System RAM reserved for the Intel HD 4600.";
++            line2 = "Default uses this firmware build's reservation.";
++            line3 = "Changing the size may retrain RAM at next boot.";
++            action = "Save and reboot to apply.";
 +        } else if (menu == SETUP_MENU_GRAPHICS) {
 +            title = PanelSetup.selected ? "Image size" : "Scaling filter";
 +            line1 = PanelSetup.selected ? "Center, keep proportions, or fill the panel."
@@ -2469,6 +2489,15 @@ index 1effd802..99babacf 100644
 +    u8 policy = m4800_panel_read_policy();
 +    PanelSetup.filter = policy & 3;
 +    PanelSetup.size = policy >> 2;
++    u32 default_mib = romfile_loadint("etc/m4800-igd-default", 0);
++    PanelSetup.default_mib = default_mib == 32 || default_mib == 64 ? default_mib : 0;
++    PanelSetup.memory = 0;
++    if (PanelSetup.default_mib) {
++        u8 saved = setup_cmos_read(SETUP_CMOS_IGD_MEMORY);
++        for (int i = 1; i < ARRAY_SIZE(GraphicsMemoryMiB); i++)
++            if (saved == GraphicsMemoryMiB[i])
++                PanelSetup.memory = i;
++    }
 +    PanelSetup.selected = 0;
 +    setup_intel_vbios_version(vbios, sizeof(vbios));
 +    setup_read_datetime(&dt);
@@ -2766,17 +2795,24 @@ index 1effd802..99babacf 100644
 +                setup_draw_current_page(menu, focus, &adv, &boot, &dt, vbios, &save);
 +                continue;
 +            }
-+            if (scan_code == SETUP_KEY_UP || scan_code == SETUP_KEY_DOWN)
-+                PanelSetup.selected ^= 1;
-+            else if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS ||
++            if (scan_code == SETUP_KEY_UP)
++                PanelSetup.selected--;
++            else if (scan_code == SETUP_KEY_DOWN) {
++                int last = PanelSetup.default_mib ? GRAPHICS_MEMORY : GRAPHICS_SIZE;
++                PanelSetup.selected = PanelSetup.selected == last ? GRAPHICS_FILTER : PanelSetup.selected + 1;
++            } else if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS ||
 +                     scan_code == SETUP_KEY_RIGHT || scan_code == SETUP_KEY_PLUS ||
 +                     scan_code == SETUP_KEY_ENTER) {
 +                u8 *value = PanelSetup.selected ? &PanelSetup.size : &PanelSetup.filter;
 +                int count = PanelSetup.selected ? SIZE_DOS43 + 1 : FILTER_SOFT + 1;
++                if (PanelSetup.selected == GRAPHICS_MEMORY) {
++                    value = &PanelSetup.memory;
++                    count = ARRAY_SIZE(GraphicsMemoryMiB);
++                }
 +                int back = scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS;
 +                *value = (*value + (back ? count - 1 : 1)) % count;
 +            } else if (scan_code == SETUP_KEY_F9)
-+                PanelSetup.filter = PanelSetup.size = 0;
++                PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
 +            else if (scan_code == SETUP_KEY_F10)
 +                setup_save_panel();
 +            setup_draw_graphics_page(focus);
@@ -2802,7 +2838,7 @@ index 1effd802..99babacf 100644
 +            }
 +            if (scan_code == SETUP_KEY_F9) {
 +                setup_defaults(&adv, &boot);
-+                PanelSetup.size = PanelSetup.filter = 0;
++                PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
 +                save.selected = 0;
 +                setup_draw_save_exit_page(&save, focus);
 +                setup_message("Setup defaults loaded. Select save to keep them.");
@@ -2816,7 +2852,7 @@ index 1effd802..99babacf 100644
 +                    setup_reboot();
 +                } else if (save.selected == 2) {
 +                    setup_defaults(&adv, &boot);
-+                    PanelSetup.size = PanelSetup.filter = 0;
++                    PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
 +                    save.selected = 0;
 +                    setup_draw_save_exit_page(&save, focus);
 +                    setup_message("Setup defaults loaded. Select save to keep them.");

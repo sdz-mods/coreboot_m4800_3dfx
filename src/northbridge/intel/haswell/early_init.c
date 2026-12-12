@@ -89,9 +89,14 @@ static void haswell_setup_igd(void)
 	ggc = pci_read_config16(HOST_BRIDGE, GGC);
 	ggc &= ~0x3f8;
 	if (igd_enabled) {
-		const unsigned int stolen_units = CONFIG(M4800_IGD_64M) ? 2 : 1;
+		unsigned int mib = CONFIG(M4800_IGD_64M) ? 64 : 32;
 
-		ggc |= GGC_GTT_2MB | GGC_IGD_MEM_IN_32MB_UNITS(stolen_units);
+		if (CONFIG(M4800_IGD_MEMORY_SETUP)) {
+			unsigned int saved = get_uint_option("igd_memory", 0);
+			if (saved == 32 || saved == 64)
+				mib = saved;
+		}
+		ggc |= GGC_GTT_2MB | GGC_IGD_MEM_IN_32MB_UNITS(mib / 32);
 		ggc &= ~GGC_DISABLE_VGA_IO_DECODE;
 	} else {
 		ggc |= GGC_GTT_0MB | GGC_IGD_MEM_IN_32MB_UNITS(0) | GGC_DISABLE_VGA_IO_DECODE;

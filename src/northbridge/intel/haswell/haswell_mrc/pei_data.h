@@ -82,6 +82,10 @@ struct pei_data
 	struct pei_usb3_port_setting usb3_ports[16];
 	uint8_t spd_data[4][SPD_SIZE_MAX_DDR3];
 	tx_byte_func tx_byte;
+#if CONFIG(M4800_IGD_MEMORY_SETUP)
+	/* Board-specific extension after the last PEI v15 field. */
+	uint8_t igd_stolen_units;
+#endif
 } __packed;
 
 #endif
