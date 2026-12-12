@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..473ef165 100644
+index 1effd802..0a817284 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -165,7 +165,7 @@ index 1effd802..473ef165 100644
  }
  
  
-@@ -681,6 +779,157 @@ get_keystroke(int msec)
+@@ -681,6 +779,158 @@ get_keystroke(int msec)
   ****************************************************************/
  
  #define DEFAULT_BOOTMENU_WAIT 2500
@@ -220,7 +220,7 @@ index 1effd802..473ef165 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.10"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.11"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -307,7 +307,7 @@ index 1effd802..473ef165 100644
 +    int selected;
 +};
 +
-+enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_BRIGHTNESS, GRAPHICS_CONTRAST, GRAPHICS_RED, GRAPHICS_GREEN, GRAPHICS_BLUE, GRAPHICS_MEMORY };
++enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_BRIGHTNESS, GRAPHICS_CONTRAST, GRAPHICS_SATURATION, GRAPHICS_GAMMA, GRAPHICS_RED, GRAPHICS_GREEN, GRAPHICS_BLUE, GRAPHICS_MEMORY };
 +#define SETUP_CMOS_IGD_MEMORY 75
 +static const u8 GraphicsMemoryMiB[] = { 0, 32, 64 };
 +
@@ -315,6 +315,7 @@ index 1effd802..473ef165 100644
 +    u8 filter, size, brightness, memory, default_mib, selected;
 +    u8 reduction[3];
 +    s8 contrast;
++    u8 saturation, gamma;
 +} PanelSetup;
 +
 +struct setup_save_exit_state {
@@ -323,7 +324,7 @@ index 1effd802..473ef165 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,188 +939,2708 @@ static const char menuchars[] = {
+@@ -690,188 +940,2744 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1173,6 +1174,8 @@ index 1effd802..473ef165 100644
 +{
 +    PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
 +    PanelSetup.contrast = 0;
++    PanelSetup.saturation = PANEL_SAT_NEUTRAL;
++    PanelSetup.gamma = PANEL_GAMMA_NEUTRAL;
 +    memset(PanelSetup.reduction, 0, sizeof(PanelSetup.reduction));
 +}
 +
@@ -1189,7 +1192,10 @@ index 1effd802..473ef165 100644
 +    u8 contrast = PANEL_CONTRAST_TAG | (PanelSetup.contrast & 15);
 +    setup_cmos_write(PANEL_CONTRAST_CMOS, contrast);
 +    setup_cmos_write(PANEL_CONTRAST_CHECK, contrast ^ 0xff);
-+    m4800_panel_preview_color(balance | ((contrast & 15) << 12));
++    u8 tone = PANEL_TONE_TAG | (PanelSetup.gamma << 4) | PanelSetup.saturation;
++    setup_cmos_write(PANEL_TONE_CMOS, tone);
++    setup_cmos_write(PANEL_TONE_CHECK, tone ^ 0xff);
++    m4800_panel_preview_color(balance | ((contrast & 15) << 12) | panel_pack_tone(tone));
 +    setup_cmos_write(PANEL_LIGHT_CMOS, PanelSetup.brightness);
 +    setup_cmos_write(PANEL_LIGHT_CHECK, PanelSetup.brightness ^ 0xff);
 +    m4800_panel_set_brightness(PanelSetup.brightness);
@@ -1518,12 +1524,21 @@ index 1effd802..473ef165 100644
 +    setup_draw_value_row(9, "Contrast", contrast, SETUP_ATTR_NORMAL,
 +                         focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_CONTRAST
 +                         ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    char saturation[12];
++    snprintf(saturation, sizeof(saturation), "%u %%", 10 * PanelSetup.saturation);
++    setup_draw_value_row(10, "Saturation", saturation, SETUP_ATTR_NORMAL,
++                         focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_SATURATION
++                         ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    static const char *const gamma[] = {"0.8", "0.9", "1.0", "1.1", "1.2"};
++    setup_draw_value_row(11, "Gamma (midtones)", gamma[PanelSetup.gamma], SETUP_ATTR_NORMAL,
++                         focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_GAMMA
++                         ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    static const char *const labels[] = {"White balance R", "White balance G", "White balance B"};
 +    int channel;
 +    for (channel = 0; channel < 3; channel++) {
 +        char value[12];
 +        snprintf(value, sizeof(value), "%u %%", panel_color_percent(PanelSetup.reduction[channel]));
-+        setup_draw_value_row(10 + channel, labels[channel], value, SETUP_ATTR_NORMAL,
++        setup_draw_value_row(12 + channel, labels[channel], value, SETUP_ATTR_NORMAL,
 +                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_RED + channel
 +                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    }
@@ -1531,7 +1546,7 @@ index 1effd802..473ef165 100644
 +        const char *value = PanelSetup.default_mib == 64 ? "Default (64 MiB)" : "Default (32 MiB)";
 +        if (PanelSetup.memory)
 +            value = GraphicsMemoryMiB[PanelSetup.memory] == 64 ? "64 MiB" : "32 MiB";
-+        setup_draw_value_row(13, "Graphics memory", value, SETUP_ATTR_NORMAL,
++        setup_draw_value_row(15, "Graphics memory", value, SETUP_ATTR_NORMAL,
 +                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_MEMORY
 +                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    }
@@ -2489,6 +2504,17 @@ index 1effd802..473ef165 100644
 +            line2 = "100% is neutral. Higher values can clip near";
 +            line3 = "black and white. RGB white balance still applies.";
 +            action = "F10 saves and applies.";
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_SATURATION) {
++            title = "Panel saturation";
++            line1 = "0% is grayscale. 100% is neutral.";
++            line2 = "Increase up to 150% for more vivid colors.";
++            action = "F10 saves and applies.";
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_GAMMA) {
++            title = "Panel gamma";
++            line1 = "Higher values brighten midtones. 1.0 is neutral.";
++            line2 = "Applies in direct-color modes on the internal LCD.";
++            line3 = "Indexed VGA modes keep the application palette.";
++            action = "F10 saves for supported modes.";
 +        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected >= GRAPHICS_RED
 +                   && PanelSetup.selected <= GRAPHICS_BLUE) {
 +            title = "Panel white balance";
@@ -2562,7 +2588,10 @@ index 1effd802..473ef165 100644
 +    PanelSetup.filter = policy & 3;
 +    PanelSetup.size = policy >> 2;
 +    PanelSetup.brightness = m4800_panel_read_brightness();
-+    u16 balance = m4800_panel_read_color();
++    u32 balance = m4800_panel_read_color();
++    u8 tone = panel_unpack_tone(balance);
++    PanelSetup.saturation = tone & 15;
++    PanelSetup.gamma = tone >> 4;
 +    PanelSetup.contrast = panel_contrast_step(balance);
 +    int channel;
 +    for (channel = 0; channel < 3; channel++)
@@ -2896,6 +2925,14 @@ index 1effd802..473ef165 100644
 +                        PanelSetup.contrast--;
 +                    else if (!back && PanelSetup.contrast < PANEL_CONTRAST_LIMIT)
 +                        PanelSetup.contrast++;
++                } else if (PanelSetup.selected == GRAPHICS_SATURATION ||
++                           PanelSetup.selected == GRAPHICS_GAMMA) {
++                    int sat = PanelSetup.selected == GRAPHICS_SATURATION;
++                    u8 *level = sat ? &PanelSetup.saturation : &PanelSetup.gamma;
++                    if (back && *level)
++                        (*level)--;
++                    else if (!back && *level < (sat ? 15 : 4))
++                        (*level)++;
 +                } else if (PanelSetup.selected >= GRAPHICS_RED && PanelSetup.selected <= GRAPHICS_BLUE) {
 +                    u8 *reduction = &PanelSetup.reduction[PanelSetup.selected - GRAPHICS_RED];
 +                    if (back && *reduction < PANEL_COLOR_MAX)
@@ -2911,7 +2948,7 @@ index 1effd802..473ef165 100644
 +                setup_save_panel();
 +            setup_draw_graphics_page(focus);
 +            if (scan_code == SETUP_KEY_F10)
-+                setup_message("Graphics saved. Panel colors and backlight applied.");
++                setup_message("Graphics saved. Colors apply in supported modes.");
 +            continue;
 +        }
 +
@@ -3180,7 +3217,7 @@ index 1effd802..473ef165 100644
  }
  
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +3715,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +3752,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
@@ -3190,7 +3227,7 @@ index 1effd802..473ef165 100644
  }
  
  // Boot from a BEV entry on an optionrom.
-@@ -1028,6 +3799,7 @@ void VISIBLE32FLAT
+@@ -1028,6 +3836,7 @@ void VISIBLE32FLAT
  handle_18(void)
  {
      debug_enter(NULL, DEBUG_HDL_18);
@@ -3198,7 +3235,7 @@ index 1effd802..473ef165 100644
      int seq = BootSequence + 1;
      BootSequence = seq;
      do_boot(seq);
-@@ -1038,6 +3810,7 @@ void VISIBLE32FLAT
+@@ -1038,6 +3847,7 @@ void VISIBLE32FLAT
  handle_19(void)
  {
      debug_enter(NULL, DEBUG_HDL_19);
