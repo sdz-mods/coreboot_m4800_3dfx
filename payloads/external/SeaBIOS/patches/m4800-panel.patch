@@ -13,10 +13,10 @@ index d3341870..3b73b39d 100644
      hw/usb-msc.c hw/usb-uas.c hw/blockcmd.c hw/floppy.c hw/ata.c	\
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..72e28c49
+index 00000000..d3827fbe
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,246 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -44,6 +44,8 @@ index 00000000..72e28c49
 +
 +struct segoff_s M4800OriginalInt10 VARFSEG;
 +u8 SavedPanelPolicy VARFSEG;
++// This flag changes at boot handoff, after the F-segment is write-protected.
++u8 GuestPanelActive VARLOW;
 +
 +u8
 +m4800_panel_read_policy(void)
@@ -206,6 +208,8 @@ index 00000000..72e28c49
 +    u8 policy = GET_GLOBAL(SavedPanelPolicy);
 +    if (!policy)
 +        return;
++    if ((policy >> 2) != SIZE_DEFAULT && !GET_LOW(GuestPanelActive))
++        policy = panel_encode(policy & 3, SIZE_FILL);
 +    u32 config_index = inl(0xcf8);
 +    u32 id = pci_config_readl(IGD_BDF, PCI_VENDOR_ID);
 +    u16 command = pci_config_readw(IGD_BDF, PCI_COMMAND);
@@ -219,6 +223,16 @@ index 00000000..72e28c49
 +    u32 saved_index = inl(port);
 +    apply_panel(port, policy, legacy);
 +    outl(saved_index, port);
++}
++
++// The boot sector can inherit the firmware text mode without setting a mode.
++void
++m4800_panel_set_guest(int active)
++{
++    if (!(SavedPanelPolicy >> 2) || GET_LOW(GuestPanelActive) == active)
++        return;
++    SET_LOW(GuestPanelActive, active);
++    panel_apply_saved(1);
 +}
 +
 +void VISIBLE16
@@ -251,10 +265,10 @@ index 00000000..72e28c49
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..4105361b
+index 00000000..bb8cba04
 --- /dev/null
 +++ b/src/m4800-panel.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +#ifndef __M4800_PANEL_H
 +#define __M4800_PANEL_H
 +#include "types.h"
@@ -273,6 +287,7 @@ index 00000000..4105361b
 +
 +u8 m4800_panel_read_policy(void);
 +void m4800_panel_install(void);
++void m4800_panel_set_guest(int active);
 +#endif
 diff --git a/src/optionroms.c b/src/optionroms.c
 index 46f93771..dd734f36 100644

@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..4ef27852 100644
+index 1effd802..5bbe2e6b 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -220,7 +220,7 @@ index 1effd802..4ef27852 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.6"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.7"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -321,7 +321,7 @@ index 1effd802..4ef27852 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,187 +937,2627 @@ static const char menuchars[] = {
+@@ -690,188 +937,2630 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -3081,6 +3081,7 @@ index 1effd802..4ef27852 100644
 +    // Set the magic number in ax and the boot drive in dl.
 +    br.dl = bootdrv;
 +    br.ax = 0xaa55;
++    m4800_panel_set_guest(1);
 +    /* Optional "cpu_cache" setup option: disable the CPU caches (no-fill
 +     * mode) as the very last step before jumping to the boot sector.
 +     * coreboot cannot do this - SeaBIOS's transition32 (romlayout.S) clears
@@ -3095,5 +3096,33 @@ index 1effd802..4ef27852 100644
 +        wbinvd();                    // empty the cache so accesses miss to DRAM
 +    }
      farcall16(&br);
++    m4800_panel_set_guest(0);
  }
  
+ // Boot from a disk (either floppy or harddrive)
+@@ -946,7 +3635,9 @@ boot_cbfs(struct cbfs_file *file)
+     if (!CONFIG_COREBOOT_FLASH)
+         return;
+     printf("Booting from CBFS...\n");
++    m4800_panel_set_guest(1);
+     cbfs_run_payload(file);
++    m4800_panel_set_guest(0);
+ }
+ 
+ // Boot from a BEV entry on an optionrom.
+@@ -1028,6 +3719,7 @@ void VISIBLE32FLAT
+ handle_18(void)
+ {
+     debug_enter(NULL, DEBUG_HDL_18);
++    m4800_panel_set_guest(0);
+     int seq = BootSequence + 1;
+     BootSequence = seq;
+     do_boot(seq);
+@@ -1038,6 +3730,7 @@ void VISIBLE32FLAT
+ handle_19(void)
+ {
+     debug_enter(NULL, DEBUG_HDL_19);
++    m4800_panel_set_guest(0);
+     BootSequence = 0;
+     do_boot(0);
+ }
