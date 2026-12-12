@@ -1,5 +1,5 @@
 diff --git a/src/boot.c b/src/boot.c
-index 1effd802..5bbe2e6b 100644
+index 1effd802..836e3331 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -5,12 +5,16 @@
@@ -220,7 +220,7 @@ index 1effd802..5bbe2e6b 100644
 +#define SETUP_HT_DEFAULT	1	/* Enabled */
 +#define SETUP_CORES_DEFAULT	0	/* All */
 +#define SETUP_CACHE_DEFAULT	1	/* Enabled */
-+#define SETUP_BIOS_VERSION	"M4800-HD-0.7"
++#define SETUP_BIOS_VERSION	"M4800-HD-0.8"
 +
 +#define SETUP_ATTR_NORMAL	0x1f
 +#define SETUP_ATTR_SELECT	0x70
@@ -307,12 +307,12 @@ index 1effd802..5bbe2e6b 100644
 +    int selected;
 +};
 +
-+enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_MEMORY };
++enum { GRAPHICS_FILTER, GRAPHICS_SIZE, GRAPHICS_BRIGHTNESS, GRAPHICS_MEMORY };
 +#define SETUP_CMOS_IGD_MEMORY 75
 +static const u8 GraphicsMemoryMiB[] = { 0, 32, 64 };
 +
 +static struct {
-+    u8 filter, size, memory, default_mib, selected;
++    u8 filter, size, brightness, memory, default_mib, selected;
 +} PanelSetup;
 +
 +struct setup_save_exit_state {
@@ -321,7 +321,7 @@ index 1effd802..5bbe2e6b 100644
  
  static const char menuchars[] = {
      '1', '2', '3', '4', '5', '6', '7', '8', '9',
-@@ -690,188 +937,2630 @@ static const char menuchars[] = {
+@@ -690,188 +937,2647 @@ static const char menuchars[] = {
      'u', 'v', 'w', 'x', 'y', 'z'
  };
  
@@ -1172,6 +1172,9 @@ index 1effd802..5bbe2e6b 100644
 +    u8 policy = panel_encode(PanelSetup.filter, PanelSetup.size);
 +    setup_cmos_write(PANEL_CMOS, policy);
 +    setup_cmos_write(PANEL_CMOS_CHECK, policy ^ 0xff);
++    setup_cmos_write(PANEL_LIGHT_CMOS, PanelSetup.brightness);
++    setup_cmos_write(PANEL_LIGHT_CHECK, PanelSetup.brightness ^ 0xff);
++    m4800_panel_set_brightness(PanelSetup.brightness);
 +    if (PanelSetup.default_mib)
 +        setup_cmos_write(SETUP_CMOS_IGD_MEMORY, GraphicsMemoryMiB[PanelSetup.memory]);
 +    setup_cmos_update_checksum();
@@ -1486,11 +1489,17 @@ index 1effd802..5bbe2e6b 100644
 +    setup_draw_value_row(7, "Image size", sizes[PanelSetup.size],
 +                         SETUP_ATTR_NORMAL, focus == SETUP_FOCUS_PAGE &&
 +                         PanelSetup.selected == GRAPHICS_SIZE ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
++    char light[20] = "Firmware default";
++    if (PanelSetup.brightness)
++        snprintf(light, sizeof(light), "%u %%", panel_light_percent(PanelSetup.brightness));
++    setup_draw_value_row(8, "Panel brightness", light, SETUP_ATTR_NORMAL,
++                         focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_BRIGHTNESS
++                         ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    if (PanelSetup.default_mib) {
 +        const char *value = PanelSetup.default_mib == 64 ? "Default (64 MiB)" : "Default (32 MiB)";
 +        if (PanelSetup.memory)
 +            value = GraphicsMemoryMiB[PanelSetup.memory] == 64 ? "64 MiB" : "32 MiB";
-+        setup_draw_value_row(8, "Graphics memory", value, SETUP_ATTR_NORMAL,
++        setup_draw_value_row(9, "Graphics memory", value, SETUP_ATTR_NORMAL,
 +                             focus == SETUP_FOCUS_PAGE && PanelSetup.selected == GRAPHICS_MEMORY
 +                             ? SETUP_ATTR_SELECT : SETUP_ATTR_NORMAL);
 +    }
@@ -2438,6 +2447,10 @@ index 1effd802..5bbe2e6b 100644
 +            line2 = "Both axes use the same zoom. Borders are centered.";
 +            line3 = "The selected scaling filter still applies.";
 +            action = "Save and reboot to apply.";
++        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_BRIGHTNESS) {
++            title = "Panel brightness";
++            line1 = "Adjust the internal LCD backlight from 10% to 100%.";
++            line2 = "F10 saves and applies. Default uses the firmware level.";
 +        } else if (menu == SETUP_MENU_GRAPHICS && PanelSetup.selected == GRAPHICS_MEMORY) {
 +            title = "Graphics memory";
 +            line1 = "System RAM reserved for the Intel HD 4600.";
@@ -2503,6 +2516,7 @@ index 1effd802..5bbe2e6b 100644
 +    u8 policy = m4800_panel_read_policy();
 +    PanelSetup.filter = policy & 3;
 +    PanelSetup.size = policy >> 2;
++    PanelSetup.brightness = m4800_panel_read_brightness();
 +    u32 default_mib = romfile_loadint("etc/m4800-igd-default", 0);
 +    PanelSetup.default_mib = default_mib == 32 || default_mib == 64 ? default_mib : 0;
 +    PanelSetup.memory = 0;
@@ -2812,26 +2826,29 @@ index 1effd802..5bbe2e6b 100644
 +            if (scan_code == SETUP_KEY_UP)
 +                PanelSetup.selected--;
 +            else if (scan_code == SETUP_KEY_DOWN) {
-+                int last = PanelSetup.default_mib ? GRAPHICS_MEMORY : GRAPHICS_SIZE;
++                int last = PanelSetup.default_mib ? GRAPHICS_MEMORY : GRAPHICS_BRIGHTNESS;
 +                PanelSetup.selected = PanelSetup.selected == last ? GRAPHICS_FILTER : PanelSetup.selected + 1;
 +            } else if (scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS ||
 +                     scan_code == SETUP_KEY_RIGHT || scan_code == SETUP_KEY_PLUS ||
 +                     scan_code == SETUP_KEY_ENTER) {
 +                u8 *value = PanelSetup.selected ? &PanelSetup.size : &PanelSetup.filter;
 +                int count = PanelSetup.selected ? SIZE_INTEGER_DOS43 + 1 : FILTER_SOFT + 1;
-+                if (PanelSetup.selected == GRAPHICS_MEMORY) {
++                if (PanelSetup.selected == GRAPHICS_BRIGHTNESS) {
++                    value = &PanelSetup.brightness;
++                    count = PANEL_LIGHT_STEPS + 1;
++                } else if (PanelSetup.selected == GRAPHICS_MEMORY) {
 +                    value = &PanelSetup.memory;
 +                    count = ARRAY_SIZE(GraphicsMemoryMiB);
 +                }
 +                int back = scan_code == SETUP_KEY_LEFT || scan_code == SETUP_KEY_MINUS;
 +                *value = (*value + (back ? count - 1 : 1)) % count;
 +            } else if (scan_code == SETUP_KEY_F9)
-+                PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
++                PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
 +            else if (scan_code == SETUP_KEY_F10)
 +                setup_save_panel();
 +            setup_draw_graphics_page(focus);
 +            if (scan_code == SETUP_KEY_F10)
-+                setup_message("Graphics settings saved. Reboot to apply.");
++                setup_message("Graphics saved. Backlight applied; reboot for other changes.");
 +            continue;
 +        }
 +
@@ -2852,7 +2869,7 @@ index 1effd802..5bbe2e6b 100644
 +            }
 +            if (scan_code == SETUP_KEY_F9) {
 +                setup_defaults(&adv, &boot);
-+                PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
++                PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
 +                save.selected = 0;
 +                setup_draw_save_exit_page(&save, focus);
 +                setup_message("Setup defaults loaded. Select save to keep them.");
@@ -2866,7 +2883,7 @@ index 1effd802..5bbe2e6b 100644
 +                    setup_reboot();
 +                } else if (save.selected == 2) {
 +                    setup_defaults(&adv, &boot);
-+                    PanelSetup.filter = PanelSetup.size = PanelSetup.memory = 0;
++                    PanelSetup.filter = PanelSetup.size = PanelSetup.brightness = PanelSetup.memory = 0;
 +                    save.selected = 0;
 +                    setup_draw_save_exit_page(&save, focus);
 +                    setup_message("Setup defaults loaded. Select save to keep them.");
@@ -3100,7 +3117,7 @@ index 1effd802..5bbe2e6b 100644
  }
  
  // Boot from a disk (either floppy or harddrive)
-@@ -946,7 +3635,9 @@ boot_cbfs(struct cbfs_file *file)
+@@ -946,7 +3652,9 @@ boot_cbfs(struct cbfs_file *file)
      if (!CONFIG_COREBOOT_FLASH)
          return;
      printf("Booting from CBFS...\n");
@@ -3110,7 +3127,7 @@ index 1effd802..5bbe2e6b 100644
  }
  
  // Boot from a BEV entry on an optionrom.
-@@ -1028,6 +3719,7 @@ void VISIBLE32FLAT
+@@ -1028,6 +3736,7 @@ void VISIBLE32FLAT
  handle_18(void)
  {
      debug_enter(NULL, DEBUG_HDL_18);
@@ -3118,7 +3135,7 @@ index 1effd802..5bbe2e6b 100644
      int seq = BootSequence + 1;
      BootSequence = seq;
      do_boot(seq);
-@@ -1038,6 +3730,7 @@ void VISIBLE32FLAT
+@@ -1038,6 +3747,7 @@ void VISIBLE32FLAT
  handle_19(void)
  {
      debug_enter(NULL, DEBUG_HDL_19);

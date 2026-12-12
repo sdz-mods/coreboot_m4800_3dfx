@@ -11,12 +11,33 @@ index d3341870..3b73b39d 100644
      hw/rtc.c hw/dma.c hw/pic.c hw/ps2port.c hw/serialio.c hw/usb.c	\
      hw/usb-uhci.c hw/usb-ohci.c hw/usb-ehci.c hw/usb-hid.c		\
      hw/usb-msc.c hw/usb-uas.c hw/blockcmd.c hw/floppy.c hw/ata.c	\
+diff --git a/src/bootsplash.c b/src/bootsplash.c
+index 538b316d..98a3320c 100644
+--- a/src/bootsplash.c
++++ b/src/bootsplash.c
+@@ -8,6 +8,7 @@
+ #include "bregs.h" // struct bregs
+ #include "config.h" // CONFIG_*
+ #include "farptr.h" // FLATPTR_TO_SEG
++#include "m4800-panel.h"
+ #include "malloc.h" // free
+ #include "output.h" // dprintf
+ #include "romfile.h" // romfile_loadfile
+@@ -47,6 +48,8 @@ enable_vga_console(void)
+     br.ax = 0x0003;
+     call16_int10(&br);
+ 
++    m4800_panel_set_brightness(m4800_panel_read_brightness());
++
+     // Write to screen.
+     printf("SeaBIOS (version %s)\n", VERSION);
+     display_uuid();
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..d3827fbe
+index 00000000..1241fad7
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,307 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -33,6 +54,8 @@ index 00000000..d3827fbe
 +#define TRANS_EDP_CTL 0x6f400
 +#define TRANS_EDP_HTOTAL 0x6f000
 +#define TRANS_EDP_VTOTAL 0x6f00c
++#define BLC_PWM_PCH_CTL1 0xc8250
++#define BLC_PWM_PCH_CTL2 0xc8254
 +#define PIPE_CONF_EDP 0x7f008
 +#define PIPE_SRC(p) (0x6001c + 0x1000 * (p))
 +#define TRANS_CTL(p) (0x60400 + 0x1000 * (p))
@@ -200,6 +223,72 @@ index 00000000..d3827fbe
 +    panel_write(port, PF_SIZE(fitter), window); // Arm the update at vblank.
 +}
 +
++static u16
++panel_io_port(void)
++{
++    u32 config_index = inl(0xcf8);
++    u32 id = pci_config_readl(IGD_BDF, PCI_VENDOR_ID);
++    u16 command = pci_config_readw(IGD_BDF, PCI_COMMAND);
++    u32 bar = pci_config_readl(IGD_BDF, PCI_BASE_ADDRESS_4);
++    outl(config_index, 0xcf8);
++    if (id != HD4600_MOBILE || !(command & PCI_COMMAND_IO))
++        return 0;
++    if (!(bar & 1) || bar < 0x100 || bar > 0xfff9)
++        return 0;
++    return bar & PCI_BASE_ADDRESS_IO_MASK;
++}
++
++// Retain the original duty and period so selecting Default can undo an
++// earlier F10 in the same Setup session without changing the PWM frequency.
++static u32 OriginalBacklightPwm;
++
++u8
++m4800_panel_read_brightness(void)
++{
++    u8 step = rtc_read(PANEL_LIGHT_CMOS);
++    if ((step ^ rtc_read(PANEL_LIGHT_CHECK)) != 0xff || step > PANEL_LIGHT_STEPS)
++        return 0;
++    return step;
++}
++
++void
++m4800_panel_set_brightness(u8 step)
++{
++    if ((!step && !OriginalBacklightPwm) || step > PANEL_LIGHT_STEPS)
++        return;
++    if (!CONFIG_COREBOOT || !CBpart || strcmp(CBpart, "Precision M4800 Intel HD"))
++        return;
++    u16 port = panel_io_port();
++    if (!port)
++        return;
++    u32 saved_index = inl(port);
++    u32 ctl = panel_read(port, BLC_PWM_PCH_CTL1);
++    // This LVDS board uses enabled, active-high PWM with PCH override.
++    if ((ctl >> 29) == 6) {
++        u32 pwm = panel_read(port, BLC_PWM_PCH_CTL2);
++        u32 period = pwm >> 16;
++        if (period && (pwm & 0xffff) <= period) {
++            if (!OriginalBacklightPwm)
++                OriginalBacklightPwm = pwm;
++            u32 duty;
++            if (step) {
++                duty = (period * panel_light_percent(step) + 50) / 100;
++                if (!duty)
++                    duty = 1;
++            } else {
++                u32 original_period = OriginalBacklightPwm >> 16;
++                duty = (period * (OriginalBacklightPwm & 0xffff) + original_period / 2)
++                       / original_period;
++                OriginalBacklightPwm = 0;
++            }
++            u32 target = (period << 16) | duty;
++            if (target != pwm)
++                panel_write(port, BLC_PWM_PCH_CTL2, target);
++        }
++    }
++    outl(saved_index, port);
++}
++
 +// The VBIOS has returned, with interrupts disabled by the entry stub. Use
 +// Haswell's indexed graphics I/O BAR to avoid protected-mode transitions.
 +static void
@@ -210,16 +299,9 @@ index 00000000..d3827fbe
 +        return;
 +    if ((policy >> 2) != SIZE_DEFAULT && !GET_LOW(GuestPanelActive))
 +        policy = panel_encode(policy & 3, SIZE_FILL);
-+    u32 config_index = inl(0xcf8);
-+    u32 id = pci_config_readl(IGD_BDF, PCI_VENDOR_ID);
-+    u16 command = pci_config_readw(IGD_BDF, PCI_COMMAND);
-+    u32 bar = pci_config_readl(IGD_BDF, PCI_BASE_ADDRESS_4);
-+    outl(config_index, 0xcf8);
-+    if (id != HD4600_MOBILE || !(command & PCI_COMMAND_IO))
++    u16 port = panel_io_port();
++    if (!port)
 +        return;
-+    if (!(bar & 1) || bar < 0x100 || bar > 0xfff9)
-+        return;
-+    u16 port = bar & PCI_BASE_ADDRESS_IO_MASK;
 +    u32 saved_index = inl(port);
 +    apply_panel(port, policy, legacy);
 +    outl(saved_index, port);
@@ -265,10 +347,10 @@ index 00000000..d3827fbe
 +}
 diff --git a/src/m4800-panel.h b/src/m4800-panel.h
 new file mode 100644
-index 00000000..bb8cba04
+index 00000000..09415a52
 --- /dev/null
 +++ b/src/m4800-panel.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,32 @@
 +#ifndef __M4800_PANEL_H
 +#define __M4800_PANEL_H
 +#include "types.h"
@@ -276,6 +358,18 @@ index 00000000..bb8cba04
 +/* Bytes 73/74 are inside the coreboot option checksum. */
 +#define PANEL_CMOS 73
 +#define PANEL_CMOS_CHECK 74
++
++#define PANEL_LIGHT_CMOS 76
++#define PANEL_LIGHT_CHECK 77
++#define PANEL_LIGHT_STEPS 19  // 0 = firmware default, 1..19 = 10..100%
++
++static inline unsigned panel_light_percent(u8 step)
++{
++    return 5 + step * 5;
++}
++
++u8 m4800_panel_read_brightness(void);
++void m4800_panel_set_brightness(u8 step);
 +
 +enum panel_filter { FILTER_DEFAULT, FILTER_MEDIUM, FILTER_SHARP, FILTER_SOFT };
 +enum panel_size { SIZE_DEFAULT, SIZE_CENTER, SIZE_ASPECT, SIZE_FILL, SIZE_DOS43, SIZE_INTEGER, SIZE_INTEGER_DOS43 };
