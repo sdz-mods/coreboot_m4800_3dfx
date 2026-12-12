@@ -13,10 +13,10 @@ index d3341870..3b73b39d 100644
      hw/usb-msc.c hw/usb-uas.c hw/blockcmd.c hw/floppy.c hw/ata.c	\
 diff --git a/src/m4800-panel.c b/src/m4800-panel.c
 new file mode 100644
-index 00000000..51134b38
+index 00000000..c97b65eb
 --- /dev/null
 +++ b/src/m4800-panel.c
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,181 @@
 +// Internal display fitting for the Dell M4800 mobile Haswell graphics variant.
 +// This file may be distributed under the terms of the GNU LGPLv3 license.
 +#include "biosvar.h"
@@ -82,7 +82,7 @@ index 00000000..51134b38
 +    u32 sw = ((src >> 16) & 0x1fff) + 1, sh = (src & 0x1fff) + 1;
 +    u32 pw = (panel_read(port, TRANS_EDP_HTOTAL) & 0x1fff) + 1;
 +    u32 ph = (panel_read(port, TRANS_EDP_VTOTAL) & 0x1fff) + 1;
-+    if (sw < 2 || sh < 2 || sw > pw || sh > ph || (sw == pw && sh == ph))
++    if (sw < 2 || sh < 2 || sw > pw || sh > ph)
 +        return;
 +
 +    int i, fitter = -1;
@@ -102,6 +102,18 @@ index 00000000..51134b38
 +    u32 window = panel_read(port, PF_SIZE(fitter));
 +    if (!(window >> 16) || !(window & 0xffff))
 +        return;
++    u32 filter = policy & 3;
++    if (sw == pw && sh == ph) {
++        // Haswell PF_CTRL: Medium is unfiltered at 1:1 (PRM vol. 2c).
++        // Some VBIOS modes keep the fitter enabled at the native resolution.
++        if (!filter || window != ((pw << 16) | ph) || panel_read(port, PF_POS(fitter)))
++            return;
++        if (((ctl & FILTER_BITS) >> 23) < FILTER_SHARP)
++            return; // Both 00 and 01 select Medium on Haswell.
++        panel_write(port, PF_CTL(fitter), (ctl & ~FILTER_BITS) | (FILTER_MEDIUM << 23));
++        panel_write(port, PF_SIZE(fitter), window);
++        return;
++    }
 +    int size = policy >> 2;
 +    if (size != SIZE_DEFAULT) {
 +        u32 w = pw, h = ph;
@@ -130,7 +142,6 @@ index 00000000..51134b38
 +        panel_write(port, PF_POS(fitter), pos);
 +        window = (w << 16) | h;
 +    }
-+    u32 filter = policy & 3;
 +    if (filter)
 +        panel_write(port, PF_CTL(fitter), (ctl & ~FILTER_BITS) | (filter << 23));
 +    panel_write(port, PF_SIZE(fitter), window); // Arm the update at vblank.
